@@ -24,6 +24,7 @@ type Route struct {
 	RawResponse     bool
 	SuccessStatus   int
 	ViewDomainName  string
+	FallbackRoute   bool
 	namePrefix      string
 }
 
@@ -36,6 +37,12 @@ func (route *Route) Name(name string) *Route {
 // Use appends route middlewares.
 func (route *Route) Use(middlewares ...Middleware) *Route {
 	route.Middlewares = append(route.Middlewares, middlewares...)
+	return route
+}
+
+// Fallback uses this route only when no ordinary route matches the request.
+func (route *Route) Fallback() *Route {
+	route.FallbackRoute = true
 	return route
 }
 

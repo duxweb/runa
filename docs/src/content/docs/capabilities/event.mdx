@@ -85,6 +85,47 @@ events.On("user.created", listener,
 - `ListenerName` sets the listener name.
 - `Priority` controls execution order within the same event.
 - `Queue` marks the listener for queue dispatch and requires `queue` and `task`.
+- `Isolate` logs listener errors and continues with the remaining listeners.
+
+## Runtime listeners
+
+`OnRaw` registers a JSON listener without coupling it to the emitter's Go type. Raw and typed listeners share one priority order. A successful raw listener can replace or edit `RawEvent.Payload`; the updated JSON is decoded back into the typed payload before the next listener runs.
+
+```go
+import (
+    "context"
+    "encoding/json"
+
+    "github.com/duxweb/runa/event"
+)
+
+events.OnRaw("user.created", func(ctx context.Context, event *event.RawEvent) error {
+    var payload map[string]any
+    if err := json.Unmarshal(event.Payload, &payload); err != nil {
+        return err
+    }
+    payload["source"] = "plugin"
+    encoded, err := json.Marshal(payload)
+    if err != nil {
+        return err
+    }
+    event.Payload = encoded
+    return nil
+}, event.ListenerName("plugin.user-created"), event.Priority(10))
+
+events.Off("user.created", "plugin.user-created")
+```
+
+`Off` removes a listener by event and listener name, including after the registry has been frozen.
+
+For a process or transport boundary, `EmitRaw` accepts a JSON payload and dispatches it through the same ordered listeners. Synchronous edits are returned in the payload. Typed listeners are selected from the registered event payload type before dispatch.
+
+```go
+payload := json.RawMessage(`{"id":"1"}`)
+if err := registry.EmitRaw(ctx, "user.created", &payload); err != nil {
+    return err
+}
+```
 
 ## Commands
 
@@ -100,4 +141,6 @@ go run . event:list
 - `event.Provider()` connects to the framework lifecycle.
 - `event.Default()` reads `*event.Registry` from default DI.
 - `registry.On(name, listener, options...)` registers a listener.
+- `registry.OnRaw(name, listener, options...)` registers a JSON listener.
+- `registry.Off(name, listenerName)` removes a listener.
 - `registry.Emit(ctx, name, payload, options...)` publishes an event.

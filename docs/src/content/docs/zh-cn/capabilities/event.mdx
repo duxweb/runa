@@ -85,6 +85,47 @@ events.On("user.created", listener,
 - `ListenerName` 设置监听器名称
 - `Priority` 控制同一事件内的执行顺序
 - `Queue` 标记监听器走队列分发，需要配合 `queue` 和 `task`
+- `Isolate` 在记录监听器错误后继续执行后续监听器
+
+## 运行时监听器
+
+`OnRaw` 注册 JSON 监听器，不要求发出方和监听方使用相同的 Go 载荷类型。JSON 与类型化监听器按同一个优先级顺序执行。JSON 监听器成功返回后，可以修改 `RawEvent.Payload`；修改后的 JSON 会在下一个监听器运行前解码回类型化载荷。
+
+```go
+import (
+    "context"
+    "encoding/json"
+
+    "github.com/duxweb/runa/event"
+)
+
+events.OnRaw("user.created", func(ctx context.Context, event *event.RawEvent) error {
+    var payload map[string]any
+    if err := json.Unmarshal(event.Payload, &payload); err != nil {
+        return err
+    }
+    payload["source"] = "plugin"
+    encoded, err := json.Marshal(payload)
+    if err != nil {
+        return err
+    }
+    event.Payload = encoded
+    return nil
+}, event.ListenerName("plugin.user-created"), event.Priority(10))
+
+events.Off("user.created", "plugin.user-created")
+```
+
+`Off` 按事件名和监听器名移除监听器；注册表冻结后也可以移除。
+
+进程或传输边界可使用 `EmitRaw` 传入 JSON 载荷，并与类型化监听器按相同顺序分发。同步监听器的修改会回写到载荷中。分发前会从事件注册信息确定类型化载荷类型。
+
+```go
+payload := json.RawMessage(`{"id":"1"}`)
+if err := registry.EmitRaw(ctx, "user.created", &payload); err != nil {
+    return err
+}
+```
 
 ## 命令
 
@@ -110,4 +151,6 @@ go run . event:list
 - `event.Provider()` 接入框架生命周期
 - `event.Default()` 从默认 DI 取 `*event.Registry`
 - `registry.On(name, listener, options...)` 注册监听器
+- `registry.OnRaw(name, listener, options...)` 注册 JSON 监听器
+- `registry.Off(name, listenerName)` 移除监听器
 - `registry.Emit(ctx, name, payload, options...)` 发布事件

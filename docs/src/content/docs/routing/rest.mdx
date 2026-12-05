@@ -94,6 +94,12 @@ POST /admin/users/import
 
 The action name is `import`, and the route name is built from Resource `Name("user")`, such as `user.import`.
 
+`Permission(action)` returns the exact full route name for that action, including any route-group name prefix. Use it when referring to the same action as a permission identifier:
+
+```go
+permission := users.Permission("list")
+```
+
 ## Route metadata
 
 Resource applies name, summary, tags, permission markers, document domains, and other metadata to every route.

@@ -1,0 +1,49 @@
+---
+title: "AI 工具注册表"
+description: "无需 Eino 依赖的类型化权限工具"
+---
+
+可选的 `ai/tool` 模块用于保存类型化工具定义、从 Go 类型生成 JSON Schema，并使用经过校验的 JSON 调用处理器。它不依赖 Eino，因此 API、Agent 和 MCP 适配器可以共享注册表而不必安装模型代码。
+
+## 安装
+
+```sh
+go get github.com/duxweb/runa/ai/tool
+```
+
+## 定义工具
+
+```go
+type RefundInput struct {
+    OrderID uint64 `json:"order_id"`
+}
+
+type RefundOutput struct {
+    Refunded bool `json:"refunded"`
+}
+
+registry := tool.NewRegistry()
+err := registry.Register(tool.Define[RefundInput, RefundOutput]{
+    Name:        "shop.order.refund",
+    Description: "Refund a paid order",
+    Permission:  "shop.order.refund",
+    Risk:        tool.Write,
+    Handler: func(ctx context.Context, input RefundInput) (RefundOutput, error) {
+        return service.Refund(ctx, input.OrderID)
+    },
+})
+```
+
+`Read`、`Write` 和 `Destructive` 是调用方审批策略使用的风险元数据。注册表按权限回调过滤定义，拒绝未知输入字段并校验 JSON Schema，输出以 JSON 返回。
+
+```go
+for _, definition := range registry.Visible(checkPermission) {
+    encoded, err := definition.Invoke(ctx, arguments)
+    if err != nil {
+        return err
+    }
+    _ = encoded
+}
+```
+
+注册表支持并发读取和运行时 `Register`、`Remove`。重复名称会被拒绝；移除未知名称不会产生错误。

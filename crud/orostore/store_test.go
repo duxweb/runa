@@ -331,10 +331,15 @@ func transformStoreUser(c *crud.Context[storeUser], user *storeUser) storeUserOu
 
 func newTestDB(t *testing.T) *oro.DB {
 	t.Helper()
+	return newTestDBWithDriver(t, sqlite.Open(":memory:"))
+}
+
+func newTestDBWithDriver(t *testing.T, driver oro.Driver) *oro.DB {
+	t.Helper()
 	db, err := oro.Open(oro.Config{
 		Default: "default",
 		Connections: map[string]oro.ConnectionConfig{
-			"default": {Driver: sqlite.Open(":memory:")},
+			"default": {Driver: driver},
 		},
 	})
 	if err != nil {
@@ -393,5 +398,137 @@ func decode(t *testing.T, response *httptest.ResponseRecorder, target any) {
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), target); err != nil {
 		t.Fatalf("decode %q: %v", response.Body.String(), err)
+	}
+}
+
+type storeNode struct {
+	oro.Model
+	Name     string `json:"name"`
+	ParentID uint64 `json:"parent_id"`
+	Sort     int    `json:"sort"`
+}
+
+func (storeNode) Define(s *oro.SchemaBuilder) {
+	s.Table("orostore_nodes")
+	s.Field("Name").String()
+	s.Field("ParentID").UnsignedBigInt()
+	s.Field("Sort").Int()
+}
+
+func TestOroStorePaginatedTree(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.Register(storeNode{}); err != nil {
+		t.Fatalf("register storeNode: %v", err)
+	}
+	if err := db.Sync(t.Context()); err != nil {
+		t.Fatalf("sync storeNode: %v", err)
+	}
+
+	rootB, err := db.Use[storeNode]().Create(t.Context(), &storeNode{Name: "Root B", Sort: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootA, err := db.Use[storeNode]().Create(t.Context(), &storeNode{Name: "Root A", Sort: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Use[storeNode]().Create(t.Context(), &storeNode{Name: "Root C", Sort: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Use[storeNode]().Create(t.Context(), &storeNode{Name: "A-Child-2", ParentID: rootA.ID, Sort: 2}); err != nil {
+		t.Fatal(err)
+	}
+	aChild1, err := db.Use[storeNode]().Create(t.Context(), &storeNode{Name: "A-Child-1", ParentID: rootA.ID, Sort: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Use[storeNode]().Create(t.Context(), &storeNode{Name: "A-Grandchild", ParentID: aChild1.ID, Sort: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Use[storeNode]().Create(t.Context(), &storeNode{Name: "B-Child-1", ParentID: rootB.ID, Sort: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	type storeNodeOutput struct {
+		ID       uint64 `json:"id"`
+		Name     string `json:"name"`
+		ParentID uint64 `json:"parent_id"`
+		Sort     int    `json:"sort"`
+	}
+
+	registry := route.New()
+	nodes := resource.New(route.NewGroup(registry, ""), "/nodes").Name("node")
+	crud.New[storeNode](nodes, Store[storeNode](db)).
+		Actions(crud.ListAction).
+		ListDataField("data").
+		Page(2, 10).
+		Sort("sort", "asc").
+		Sort("id", "asc").
+		Filters(filter.Like("name")).
+		ListQuery(func(ctx *crud.Context[storeNode], query *oro.ModelQuery[storeNode]) (*oro.ModelQuery[storeNode], error) {
+			if kw := ctx.Request().URL.Query().Get("keyword"); kw != "" {
+				ctx.MarkFiltered()
+				return query.Where(oro.Field("Name").Contains(kw)), nil
+			}
+			return query, nil
+		}).
+		Transform[storeNodeOutput](func(_ *crud.Context[storeNode], model *storeNode) storeNodeOutput {
+			return storeNodeOutput{ID: model.ID, Name: model.Name, ParentID: model.ParentID, Sort: model.Sort}
+		}).
+		Tree(crud.TreeOptions{ID: "id", ParentID: "parent_id", Children: "children", Paginate: true})
+
+	type treePayload struct {
+		Data []core.Map `json:"data"`
+		Meta core.Map   `json:"meta"`
+	}
+
+	// Page 1: 2 roots sorted by sort asc, each carrying its full descendant subtree.
+	var page1 treePayload
+	decode(t, request(registry, http.MethodGet, "/nodes?page=1&page_size=2", nil), &page1)
+	if total := int(page1.Meta["total"].(float64)); total != 3 {
+		t.Fatalf("page1 total = %d, want 3 roots", total)
+	}
+	if len(page1.Data) != 2 || page1.Data[0]["name"] != "Root A" || page1.Data[1]["name"] != "Root B" {
+		t.Fatalf("page1 roots = %#v", page1.Data)
+	}
+	aChildren := page1.Data[0]["children"].([]any)
+	if len(aChildren) != 2 || aChildren[0].(map[string]any)["name"] != "A-Child-1" || aChildren[1].(map[string]any)["name"] != "A-Child-2" {
+		t.Fatalf("Root A children = %#v", aChildren)
+	}
+	grandChildren := aChildren[0].(map[string]any)["children"].([]any)
+	if len(grandChildren) != 1 || grandChildren[0].(map[string]any)["name"] != "A-Grandchild" {
+		t.Fatalf("A-Child-1 children = %#v", grandChildren)
+	}
+	bChildren := page1.Data[1]["children"].([]any)
+	if len(bChildren) != 1 || bChildren[0].(map[string]any)["name"] != "B-Child-1" {
+		t.Fatalf("Root B children = %#v", bChildren)
+	}
+
+	// Page 2: remaining root with empty children.
+	var page2 treePayload
+	decode(t, request(registry, http.MethodGet, "/nodes?page=2&page_size=2", nil), &page2)
+	if total := int(page2.Meta["total"].(float64)); total != 3 || len(page2.Data) != 1 || page2.Data[0]["name"] != "Root C" {
+		t.Fatalf("page2 = %#v", page2)
+	}
+
+	// Page 3: empty page.
+	var page3 treePayload
+	decode(t, request(registry, http.MethodGet, "/nodes?page=3&page_size=2", nil), &page3)
+	if total := int(page3.Meta["total"].(float64)); total != 3 || len(page3.Data) != 0 {
+		t.Fatalf("page3 = %#v", page3)
+	}
+
+	// Filtered list (standard filter) finds nested descendants directly.
+	var filtered treePayload
+	decode(t, request(registry, http.MethodGet, "/nodes?name=Grandchild", nil), &filtered)
+	if total := int(filtered.Meta["total"].(float64)); total != 1 || len(filtered.Data) != 1 || filtered.Data[0]["name"] != "A-Grandchild" {
+		t.Fatalf("filtered = %#v", filtered)
+	}
+
+	// Custom ListQuery search (using MarkFiltered) finds nested descendants directly.
+	var searched treePayload
+	decode(t, request(registry, http.MethodGet, "/nodes?keyword=B-Child", nil), &searched)
+	if total := int(searched.Meta["total"].(float64)); total != 1 || len(searched.Data) != 1 || searched.Data[0]["name"] != "B-Child-1" {
+		t.Fatalf("searched = %#v", searched)
 	}
 }

@@ -129,10 +129,10 @@ func (builder *Builder[Model, Query]) responseSchema(action Action) *route.TypeS
 		itemSchema = route.SchemaOf(transform.output)
 	}
 	if action == ListAction {
-		if builder.options.tree != nil || builder.options.pagination == NoPageMode {
+		if builder.options.pagination == NoPageMode {
 			return &route.TypeSchema{Type: "array", Items: itemSchema}
 		}
-		return listSchema(itemSchema)
+		return listSchema(itemSchema, builder.options.listDataField)
 	}
 	return itemSchema
 }
@@ -156,12 +156,12 @@ func typeOf(value any) reflect.Type {
 	return valueType
 }
 
-func listSchema(item *route.TypeSchema) *route.TypeSchema {
+func listSchema(item *route.TypeSchema, dataField string) *route.TypeSchema {
 	return &route.TypeSchema{
 		Type: "object",
 		Properties: map[string]*route.TypeSchema{
-			"items": {Type: "array", Items: item},
-			"meta":  {Type: "object", Additional: true},
+			dataField: {Type: "array", Items: item},
+			"meta":    {Type: "object", Additional: true},
 		},
 	}
 }

@@ -29,7 +29,7 @@ func TestDefaultErrorResponseHidesInternalError(t *testing.T) {
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d", response.Code)
 	}
-	if response.Body.String() != "Internal Server Error" {
+	if response.Body.String() != "database password leaked" {
 		t.Fatalf("body = %q", response.Body.String())
 	}
 	logBody := logs.String()

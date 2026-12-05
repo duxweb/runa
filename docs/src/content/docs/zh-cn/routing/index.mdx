@@ -151,6 +151,18 @@ if err := http.ListenAndServe(":8080", registry.Handler()); err != nil {
 
 这种方式只使用 `route`，不走 Runa 应用生命周期，适合非常小的实验或嵌入到已有 `net/http` 项目。
 
+## 兜底路由与精确首页
+
+```go
+registry.Get("/{$}", welcome).Fallback()
+registry.Get("/{page...}", cms)
+```
+
+只有没有普通路由匹配当前请求时，才会使用兜底路由。框架可提供默认欢迎页，
+网站模块接管后优先使用业务路由，不依赖注册顺序。`/{$}` 仅匹配根路径，
+`/` 则沿用 Go ServeMux 的子树匹配行为。精确根路径兜底不会吞掉其他地址的
+404，方法不支持时仍返回合并后的允许方法。
+
 ## 查看路由
 
 接入 `route.Provider` 后，可以查看已注册路由：

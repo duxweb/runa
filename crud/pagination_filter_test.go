@@ -13,6 +13,31 @@ import (
 	"github.com/duxweb/runa/route"
 )
 
+func TestListDataFieldMatchesFrontendAndOpenAPISchema(t *testing.T) {
+	registry := route.New()
+	res := resource.New(registry.RouteGroup(), "/items").Name("items")
+	builder := New(res, &inspectStore{items: []*userModel{{ID: "1", Name: "one"}}}).ListDataField("data").Transform[userOutput](func(_ *Context[userModel], item *userModel) userOutput {
+		return userOutput{ID: item.ID, Name: item.Name}
+	})
+	handler, err := registry.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/items", nil))
+	var result struct {
+		Data []userOutput
+		Meta map[string]any
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || len(result.Data) != 1 {
+		t.Fatalf("list response=%s,%v", response.Body, err)
+	}
+	schema := builder.Route(ListAction).SchemaDef.Response
+	if schema.Properties["data"] == nil || schema.Properties["items"] != nil {
+		t.Fatal("OpenAPI does not match the list response")
+	}
+}
+
 type inspectStore struct {
 	items     []*userModel
 	page      core.PageRequest
@@ -248,6 +273,112 @@ func TestCrudTreeListResponse(t *testing.T) {
 	}
 	children := tree[0]["children"].([]any)
 	if len(children) != 1 {
+		t.Fatalf("children = %#v", children)
+	}
+}
+
+func TestCrudTreePaginatedListResponse(t *testing.T) {
+	registry := route.New()
+	group := route.NewGroup(registry, "")
+	store := &inspectStore{items: []*userModel{
+		{ID: "1", Name: "root"},
+		{ID: "2", Name: "child", Status: 1},
+		{ID: "3", Name: "other"},
+	}}
+	New[userModel, fakeQuery](resource.New(group, "/dept-paged").Name("dept-paged"), store).
+		Actions(ListAction).
+		ListDataField("data").
+		Tree(TreeOptions{ID: "id", ParentID: "parent_id", Children: "children", Paginate: true}).
+		TransformMap(func(c *Context[userModel], model *userModel) core.Map {
+			parentID := ""
+			if model.ID == "2" {
+				parentID = "1"
+			}
+			return core.Map{"id": model.ID, "parent_id": parentID, "name": model.Name}
+		})
+
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/dept-paged?page=1&page_size=10", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Data []core.Map `json:"data"`
+		Meta core.Map   `json:"meta"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode paged tree %q: %v", response.Body.String(), err)
+	}
+	if len(payload.Data) != 2 {
+		t.Fatalf("data = %#v", payload.Data)
+	}
+	children := payload.Data[0]["children"].([]any)
+	if len(children) != 1 {
+		t.Fatalf("children = %#v", children)
+	}
+	if payload.Meta["page"] == nil || payload.Meta["page_size"] == nil {
+		t.Fatalf("meta = %#v", payload.Meta)
+	}
+
+	routes := registry.Routes()
+	if len(routes) != 1 || routes[0].SchemaDef == nil || routes[0].SchemaDef.Response == nil || routes[0].SchemaDef.Response.Type != "object" {
+		t.Fatalf("expected object schema for paginated tree, got %#v", routes[0].SchemaDef)
+	}
+}
+
+func TestCrudTreeCycleSafe(t *testing.T) {
+	registry := route.New()
+	group := route.NewGroup(registry, "")
+	store := &inspectStore{items: []*userModel{
+		{ID: "1", Name: "self"},
+		{ID: "2", Name: "loop-a"},
+		{ID: "3", Name: "loop-b"},
+	}}
+	New[userModel, fakeQuery](resource.New(group, "/dept-cycle").Name("dept-cycle"), store).
+		Actions(ListAction).
+		Tree(TreeOptions{ID: "id", ParentID: "parent_id", Children: "children"}).
+		TransformMap(func(c *Context[userModel], model *userModel) core.Map {
+			parents := map[string]string{"1": "1", "2": "3", "3": "2"}
+			return core.Map{"id": model.ID, "parent_id": parents[model.ID], "name": model.Name}
+		})
+
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/dept-cycle", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q", response.Code, response.Body.String())
+	}
+	var tree []core.Map
+	if err := json.Unmarshal(response.Body.Bytes(), &tree); err != nil {
+		t.Fatalf("decode cycle tree %q: %v", response.Body.String(), err)
+	}
+	if len(tree) != 2 {
+		t.Fatalf("expected 2 roots (self + one cycle breaker), got %#v", tree)
+	}
+}
+
+func TestTreeItemsFlattensEmbeddedStruct(t *testing.T) {
+	type base struct {
+		ID uint64 `json:"id"`
+	}
+	type node struct {
+		base
+		ParentID uint64 `json:"parent_id"`
+		Name     string `json:"name"`
+	}
+	items := []any{
+		&node{base: base{ID: 1}, ParentID: 0, Name: "root"},
+		&node{base: base{ID: 2}, ParentID: 1, Name: "child"},
+	}
+	tree := treeItems(items, TreeOptions{ID: "id", ParentID: "parent_id", Children: "children"})
+	if len(tree) != 1 {
+		t.Fatalf("expected 1 root, got %#v", tree)
+	}
+	root := tree[0].(core.Map)
+	if root["id"] != uint64(1) || root["name"] != "root" {
+		t.Fatalf("root = %#v", root)
+	}
+	children := root["children"].([]any)
+	if len(children) != 1 || children[0].(core.Map)["name"] != "child" {
 		t.Fatalf("children = %#v", children)
 	}
 }

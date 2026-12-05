@@ -219,6 +219,8 @@ path_style = false
 
 浏览器直传优先使用 `SignPut`，除非你已经确认目标云的 SigV4 POST policy 完整可用。上传回调、上传 token、持久化处理、图片处理参数等属于厂商原生能力，不在 S3 协议里；只有真实业务需要这些 native-only 能力时，才值得新增对应厂商驱动子模块。
 
+发布已校验的临时对象时，可使用 `disk.Move(ctx, staging, published, storage.CopyIfMatch(info.ETag))`。S3 驱动会携带 ETag 条件复制头，拒绝在校验后发生变更的源对象。签名上传和正式发布使用不同的对象键，避免上传地址被再次使用时覆盖已完成的文件。
+
 ## 常用 API
 
 ```go

@@ -98,7 +98,7 @@ func TestAuditStrictSyncReturnsWriteError(t *testing.T) {
 		t.Fatalf("freeze: %v", err)
 	}
 	response := serve(routes, http.MethodPost, "/save", "")
-	if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), "Internal Server Error") {
+	if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), "audit down") {
 		t.Fatalf("response = %d %q", response.Code, response.Body.String())
 	}
 }

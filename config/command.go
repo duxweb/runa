@@ -2,8 +2,6 @@ package config
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"sort"
 	"strings"
 
@@ -33,7 +31,7 @@ func configRows(store *Store) [][]string {
 		return rows
 	}
 	for _, item := range flattenMap("", store.Values()) {
-		value := formatValue(item.value)
+		value := runacommand.FormatValue(item.value)
 		if sensitiveKey(item.key) {
 			value = "***"
 		}
@@ -66,22 +64,6 @@ func flattenMap(prefix string, values map[string]any) []flatItem {
 		items = append(items, flatItem{key: name, value: values[key]})
 	}
 	return items
-}
-
-func formatValue(value any) string {
-	switch typed := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return typed
-	case fmt.Stringer:
-		return typed.String()
-	}
-	body, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Sprint(value)
-	}
-	return strings.TrimSpace(string(body))
 }
 
 func sensitiveKey(key string) bool {

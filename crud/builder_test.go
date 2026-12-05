@@ -272,6 +272,35 @@ func TestCrudRoutesExposeOpenAPISchema(t *testing.T) {
 	}
 }
 
+func TestCrudActionsRemovesRoutesAndCanRegisterThemAgain(t *testing.T) {
+	registry := route.New()
+	group := route.NewGroup(registry, "")
+	builder := New[userModel, fakeQuery](resource.New(group, "/users").Name("user"), newFakeStore())
+	if got := len(registry.Routes()); got != 5 {
+		t.Fatalf("default route count = %d, want 5", got)
+	}
+
+	builder.Actions(ListAction, ShowAction)
+	if got := len(registry.Routes()); got != 2 {
+		t.Fatalf("read-only route count = %d, want 2", got)
+	}
+	if builder.Route(CreateAction) != nil || builder.Route(EditAction) != nil || builder.Route(DeleteAction) != nil {
+		t.Fatal("disabled CRUD actions still have registered routes")
+	}
+	response := request(registry, http.MethodPost, "/users", bytes.NewBufferString(`{"name":"unexpected"}`))
+	if response.Code != http.StatusNotFound && response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("disabled create status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	builder.Actions(ListAction, CreateAction)
+	if got := len(registry.Routes()); got != 2 {
+		t.Fatalf("reconfigured route count = %d, want 2", got)
+	}
+	if builder.Route(CreateAction) == nil || builder.Route(ShowAction) != nil {
+		t.Fatal("reconfigured CRUD actions were not registered precisely")
+	}
+}
+
 func TestCrudBatchAction(t *testing.T) {
 	registry := route.New()
 	group := route.NewGroup(registry, "")
@@ -288,5 +317,48 @@ func TestCrudBatchAction(t *testing.T) {
 	registry.Handler().ServeHTTP(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%q", response.Code, response.Body.String())
+	}
+}
+
+func TestCRUDInheritsResourceMiddlewareAndMetadata(t *testing.T) {
+	registry := route.New()
+	group := registry.Group("/admin").Name("admin")
+	calls := 0
+	res := resource.New(group, "/users").Name("system.user").Meta("module", "system").
+		Tags("Users").Doc("private").SkipAuth().SkipPermission().
+		Use(func(next route.Handler) route.Handler {
+			return func(ctx *route.Context) error {
+				calls++
+				if ctx.Request().Header.Get("X-Allowed") != "yes" {
+					return ctx.Error(http.StatusForbidden, "Blocked by resource middleware")
+				}
+				return next(ctx)
+			}
+		})
+	builder := New(res, newFakeStore()).Actions(ShowAction)
+	item := builder.Route(ShowAction)
+	if item.RouteName != "admin.system.user.show" || item.MetaAs[string]("module") != "system" || item.MetaAs[string]("action") != "show" {
+		t.Fatalf("resource metadata missing: %#v", item)
+	}
+	if len(item.TagList) != 1 || item.TagList[0] != "Users" || len(item.DocNames) != 1 || item.DocNames[0] != "private" || !item.MetaAs[bool]("skip_auth") || !item.MetaAs[bool]("skip_permission") {
+		t.Fatalf("resource flags/document defaults missing: %#v", item)
+	}
+	for _, allowed := range []bool{false, true} {
+		r := httptest.NewRequest(http.MethodGet, "/admin/users/1", nil)
+		if allowed {
+			r.Header.Set("X-Allowed", "yes")
+		}
+		w := httptest.NewRecorder()
+		registry.Handler().ServeHTTP(w, r)
+		want := http.StatusForbidden
+		if allowed {
+			want = http.StatusOK
+		}
+		if w.Code != want {
+			t.Fatalf("middleware response=%d want=%d", w.Code, want)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("resource middleware calls=%d", calls)
 	}
 }

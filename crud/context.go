@@ -16,9 +16,11 @@ type Context[Model any] struct {
 	Model  *Model
 	Data   core.Map
 
-	options builderOptions
-	dirty   []string
-	filters []filter.Value
+	options    builderOptions
+	dataScoped bool
+	filtered   bool
+	dirty      []string
+	filters    []filter.Value
 }
 
 func newContext[Model any](ctx *route.Context, action Action, options builderOptions) *Context[Model] {
@@ -68,6 +70,28 @@ func (c *Context[Model]) Get[T any](key string, defaults ...T) T {
 func (c *Context[Model]) Has(key string) bool {
 	_, ok := c.Data[key]
 	return ok
+}
+
+// HasDataScope reports whether this request is subject to a builder data scope.
+func (c *Context[Model]) HasDataScope() bool { return c.dataScoped }
+
+// Tree returns the configured tree options when tree list output is enabled.
+func (c *Context[Model]) Tree() *TreeOptions {
+	if c.options.tree == nil {
+		return nil
+	}
+	copy := normalizeTreeOptions(*c.options.tree)
+	return &copy
+}
+
+// Filtered reports whether the list request has active request filters or custom query filtering.
+func (c *Context[Model]) Filtered() bool {
+	return c.filtered || len(c.Filters()) > 0
+}
+
+// MarkFiltered marks the list request as filtered by a custom query hook (e.g. search or range).
+func (c *Context[Model]) MarkFiltered() {
+	c.filtered = true
 }
 
 // Pagination returns the current list pagination mode.

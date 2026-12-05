@@ -56,7 +56,7 @@ func (f *Formatter[Model]) run(action Action) error {
 	var errors []validate.FieldError
 	for _, source := range f.sources {
 		if err := source.assign(action); err != nil {
-			errors = append(errors, validate.FieldError{Field: source.name, Name: source.name, Code: "cast", Message: source.name + " 类型转换失败"})
+			errors = append(errors, validate.FieldError{Field: source.name, Name: source.name, Code: "cast", Message: source.name + " has an invalid type"})
 		}
 	}
 	if len(errors) > 0 {
@@ -125,9 +125,16 @@ func (assign *Assign[Model, T]) apply(action Action) error {
 	if !ok {
 		return nil
 	}
+	// A JSON null clears the field, as a cleared select or date sends it.
+	if raw == nil {
+		var zero T
+		*assign.target = zero
+		ctx.markDirty(assign.fieldName())
+		return nil
+	}
 	value, ok := core.CastOK[T](raw)
 	if !ok {
-		return validate.Invalid(validate.FieldError{Field: assign.source.name, Name: assign.source.name, Code: "cast", Message: assign.source.name + " 类型转换失败"})
+		return validate.Invalid(validate.FieldError{Field: assign.source.name, Name: assign.source.name, Code: "cast", Message: assign.source.name + " has an invalid type"})
 	}
 	*assign.target = value
 	ctx.markDirty(assign.fieldName())

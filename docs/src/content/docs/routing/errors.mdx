@@ -57,6 +57,23 @@ This is useful in centralized error rendering, logging, or tests.
 
 The route registry supports an error handling pipeline. Most business projects can start with the default error handling. When a project needs one unified error JSON format, configure it centrally on the route registry instead of repeating response formatting in every handler.
 
+## Negotiated error responses
+
+```go
+routes.Error(route.NegotiatedErrorRenderer{Default: "application/json"})
+```
+
+The renderer selects HTML, JSON, XML or text from `Accept`, honoring quality
+weights and `q=0` exclusions. `Default` chooses the preferred format for an
+empty or wildcard header; without it the Runa default remains plain text.
+Unacceptable error formats fall back to that default while preserving the
+original HTTP status. The response includes `Vary: Accept`.
+
+Successful handlers still use their explicit response type. A `ctx.JSON` call
+returns JSON when `Accept` contains HTML. To offer more than one successful
+format, select one with `ctx.Negotiate("text/html", "application/json")` and
+return the corresponding response. An empty result means no offer is accepted.
+
 ## Recommendations
 
 - Use stable error codes for business errors.

@@ -41,7 +41,7 @@ func collectInputSchema(valueType reflect.Type, prefix string, visited map[refle
 	items := make([]validate.FieldSchema, 0)
 	for i := 0; i < valueType.NumField(); i++ {
 		field := valueType.Field(i)
-		if field.PkgPath != "" {
+		if field.PkgPath != "" && !field.Anonymous {
 			continue
 		}
 		fieldPath := field.Name
@@ -53,7 +53,14 @@ func collectInputSchema(valueType reflect.Type, prefix string, visited map[refle
 			fieldType = fieldType.Elem()
 		}
 		if fieldType.Kind() == reflect.Struct && !hasBindingTag(field) {
-			items = append(items, collectInputSchema(fieldType, fieldPath, visited)...)
+			nextPrefix := fieldPath
+			if field.Anonymous {
+				nextPrefix = prefix
+			}
+			items = append(items, collectInputSchema(fieldType, nextPrefix, visited)...)
+			continue
+		}
+		if field.PkgPath != "" {
 			continue
 		}
 		source, name := schemaSource(field)

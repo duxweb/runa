@@ -46,6 +46,13 @@ func NewContext(writer http.ResponseWriter, request *http.Request, route *Route,
 	if currentScope == nil {
 		currentScope = scope.New(request.Context(), scope.HTTP)
 	}
+	if previous := scope.FromContext(request.Context()); previous != nil && previous != currentScope {
+		for key, value := range previous.Locals() {
+			currentScope.Set(key, value)
+		}
+	}
+	request = request.WithContext(scope.WithContext(request.Context(), currentScope))
+	currentScope.SetContext(request.Context())
 	return &Context{
 		writer:  writer,
 		request: request,
@@ -85,6 +92,9 @@ func (ctx *Context) SetContext(value context.Context) *Context {
 		return ctx
 	}
 	ctx.request = ctx.request.WithContext(value)
+	if ctx.scope != nil {
+		ctx.scope.SetContext(value)
+	}
 	return ctx
 }
 

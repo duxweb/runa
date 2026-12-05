@@ -11,6 +11,7 @@ import (
 
 // Registry stores routes and builds router runtimes.
 type Registry struct {
+	updateMu   sync.Mutex
 	mu         sync.Mutex
 	routes     []*Route
 	index      map[string]int
@@ -319,6 +320,8 @@ func (registry *Registry) Services() map[string]any {
 
 // Register registers or replaces a route by method and path.
 func (registry *Registry) Register(route *Route) *Route {
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 
@@ -334,6 +337,30 @@ func (registry *Registry) Register(route *Route) *Route {
 	return route
 }
 
+// Unregister removes a route only when the registered route pointer matches.
+func (registry *Registry) Unregister(item *Route) bool {
+	if item == nil {
+		return false
+	}
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+
+	key := item.Method + " " + item.Path
+	index, exists := registry.index[key]
+	if !exists || registry.routes[index] != item {
+		return false
+	}
+	registry.routes = append(registry.routes[:index], registry.routes[index+1:]...)
+	registry.index = make(map[string]int, len(registry.routes))
+	for index, route := range registry.routes {
+		registry.index[route.Method+" "+route.Path] = index
+	}
+	registry.runtime = nil
+	return true
+}
+
 // Routes returns route snapshots in registration order.
 func (registry *Registry) Routes() []*Route {
 	registry.mu.Lock()
@@ -343,6 +370,8 @@ func (registry *Registry) Routes() []*Route {
 
 // Build builds the router handler.
 func (registry *Registry) Build() (http.Handler, error) {
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
 	registry.mu.Lock()
 	if registry.runtime != nil {
 		runtime := registry.runtime

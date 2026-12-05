@@ -25,9 +25,9 @@ func (listCommand) Run(_ context.Context, cmd *runacommand.Context) error {
 func commands() []runacommand.Command { return []runacommand.Command{listCommand{}} }
 
 func listRows(registry *Registry) [][]string {
-	rows := [][]string{{"EVENT", "PAYLOAD", "LISTENER", "PRIORITY", "QUEUE"}}
+	rows := [][]string{{"EVENT", "PAYLOAD", "LISTENER", "PRIORITY", "QUEUE", "ISOLATED"}}
 	for _, item := range registry.Info() {
-		rows = append(rows, []string{item.Name, item.Payload, item.Listener, fmt.Sprint(item.Priority), item.Queue})
+		rows = append(rows, []string{item.Name, item.Payload, item.Listener, fmt.Sprint(item.Priority), item.Queue, fmt.Sprint(item.Isolated)})
 	}
 	return rows
 }

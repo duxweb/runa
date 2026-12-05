@@ -112,6 +112,23 @@ func TestRouteOverride(t *testing.T) {
 	}
 }
 
+func TestUnregisterRemovesOnlyTheCurrentRoute(t *testing.T) {
+	registry := New()
+	group := NewGroup(registry, "")
+	old := group.Get("/ping", func(ctx *Context) error { return ctx.Text("old") })
+	current := group.Get("/ping", func(ctx *Context) error { return ctx.Text("current") })
+
+	if registry.Unregister(old) {
+		t.Fatal("Unregister removed a route after it had been replaced")
+	}
+	if !registry.Unregister(current) {
+		t.Fatal("Unregister did not remove the current route")
+	}
+	if got := len(registry.Routes()); got != 0 {
+		t.Fatalf("route count after unregister = %d, want 0", got)
+	}
+}
+
 func TestHTTPScopeClose(t *testing.T) {
 	registry := New()
 	group := NewGroup(registry, "")

@@ -62,10 +62,20 @@ func (ctx *Context) bindStruct(value reflect.Value) error {
 	if err := ctx.bindJSONBody(value); err != nil {
 		return err
 	}
+	return ctx.bindFields(value)
+}
+
+func (ctx *Context) bindFields(value reflect.Value) error {
 	valueType := value.Type()
 	for i := 0; i < value.NumField(); i++ {
 		field := value.Field(i)
 		fieldType := valueType.Field(i)
+		if fieldType.Anonymous && field.Kind() == reflect.Struct && !hasBindingTag(fieldType) {
+			if err := ctx.bindFields(field); err != nil {
+				return err
+			}
+			continue
+		}
 		if !field.CanSet() || fieldType.PkgPath != "" {
 			continue
 		}
@@ -82,7 +92,7 @@ func (ctx *Context) bindStruct(value reflect.Value) error {
 			continue
 		}
 		if field.Kind() == reflect.Struct && !hasBindingTag(fieldType) {
-			if err := ctx.bindStruct(field); err != nil {
+			if err := ctx.bindFields(field); err != nil {
 				return err
 			}
 			continue
@@ -211,8 +221,37 @@ func (ctx *Context) bindJSONBody(value reflect.Value) error {
 }
 
 func hasJSONFields(valueType reflect.Type) bool {
+	return hasJSONFieldsVisited(valueType, nil)
+}
+
+func hasJSONFieldsVisited(valueType reflect.Type, visited map[reflect.Type]bool) bool {
+	for valueType.Kind() == reflect.Pointer {
+		valueType = valueType.Elem()
+	}
+	if valueType.Kind() != reflect.Struct {
+		return false
+	}
+	if visited == nil {
+		visited = make(map[reflect.Type]bool)
+	}
+	if visited[valueType] {
+		return false
+	}
+	visited[valueType] = true
 	for i := 0; i < valueType.NumField(); i++ {
 		field := valueType.Field(i)
+		if field.Anonymous {
+			ft := field.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct && !hasBindingTag(field) {
+				if hasJSONFieldsVisited(ft, visited) {
+					return true
+				}
+				continue
+			}
+		}
 		if field.PkgPath != "" {
 			continue
 		}

@@ -36,6 +36,9 @@ func TestResourceRegistersNamedActions(t *testing.T) {
 	if routes[0].Path != "/admin/users" || routes[0].RouteName != "admin.system.user.list" {
 		t.Fatalf("route[0] = %#v", routes[0])
 	}
+	if permission := users.Permission("list"); permission != routes[0].RouteName {
+		t.Fatalf("permission = %q, route name = %q", permission, routes[0].RouteName)
+	}
 	if routes[0].SummaryText != "用户列表" {
 		t.Fatalf("summary = %q", routes[0].SummaryText)
 	}

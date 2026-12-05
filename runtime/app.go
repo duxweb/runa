@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	runacommand "github.com/duxweb/runa/command"
 	"github.com/duxweb/runa/config"
@@ -49,6 +50,10 @@ type App struct {
 	stopped  bool
 	cond     *sync.Cond
 	mu       sync.Mutex
+
+	restartCh        chan struct{}
+	restartRequested atomic.Bool
+	onRestart        func(context.Context, []string) error
 }
 
 // New creates a Runa application.
@@ -66,6 +71,7 @@ func New(options ...Option) *App {
 		container:  resetDefaultInjector(),
 		commands:   runacommand.New(),
 		hosts:      host.NewManager(),
+		restartCh:  make(chan struct{}, 1),
 	}
 	for _, option := range options {
 		if option != nil {
@@ -185,8 +191,30 @@ func (app *App) Run(ctx context.Context) error {
 	return app.Execute(ctx, os.Args[1:])
 }
 
+// OnRestart registers a handler invoked after graceful shutdown when RequestRestart is called during serve.
+func (app *App) OnRestart(fn func(context.Context, []string) error) *App {
+	app.mu.Lock()
+	app.onRestart = fn
+	app.mu.Unlock()
+	return app
+}
+
+// RequestRestart signals the running serve loop to shut down gracefully and invoke the registered OnRestart handler.
+func (app *App) RequestRestart() {
+	app.restartRequested.Store(true)
+	select {
+	case app.restartCh <- struct{}{}:
+	default:
+	}
+}
+
 // Execute runs an application command. Empty args default to serve.
 func (app *App) Execute(ctx context.Context, args []string) error {
+	app.restartRequested.Store(false)
+	select {
+	case <-app.restartCh:
+	default:
+	}
 	ctx = app.enterContext(ctx)
 	if err := app.Freeze(ctx); err != nil {
 		return err
@@ -202,7 +230,18 @@ func (app *App) Execute(ctx context.Context, args []string) error {
 		_ = app.Shutdown(DefaultContext())
 		return err
 	}
-	return app.Shutdown(DefaultContext())
+	if err := app.Shutdown(DefaultContext()); err != nil {
+		return err
+	}
+	if app.restartRequested.Load() {
+		app.mu.Lock()
+		fn := app.onRestart
+		app.mu.Unlock()
+		if fn != nil {
+			return fn(ctx, args)
+		}
+	}
+	return nil
 }
 
 // Freeze compiles registrations and boots the app once.
@@ -482,7 +521,10 @@ func (serveCommand) Run(ctx context.Context, command *runacommand.Context) error
 		return err
 	}
 	printServeHosts(app.writer, hosts.Info())
-	<-ctx.Done()
+	select {
+	case <-ctx.Done():
+	case <-app.restartCh:
+	}
 	return nil
 }
 

@@ -18,12 +18,13 @@ import (
 
 // ServerConfig configures a route HTTP server.
 type ServerConfig struct {
-	Name            string
-	Addr            string
-	ReadTimeout     time.Duration
-	WriteTimeout    time.Duration
-	IdleTimeout     time.Duration
-	ShutdownTimeout time.Duration
+	Name              string
+	Addr              string
+	ReadTimeout       time.Duration
+	ReadHeaderTimeout time.Duration
+	WriteTimeout      time.Duration
+	IdleTimeout       time.Duration
+	ShutdownTimeout   time.Duration
 }
 
 // BannerConfig configures route startup output.
@@ -36,13 +37,14 @@ type BannerConfig struct {
 // Server creates an HTTP host unit backed by this route registry.
 func (registry *Registry) Server(config ServerConfig) *host.HTTPServer {
 	return host.NewHTTP(host.HTTPConfig{
-		Name:            config.Name,
-		Addr:            config.Addr,
-		Handler:         lazyHandler(func() http.Handler { return registry.Handler() }),
-		ReadTimeout:     config.ReadTimeout,
-		WriteTimeout:    config.WriteTimeout,
-		IdleTimeout:     config.IdleTimeout,
-		ShutdownTimeout: config.ShutdownTimeout,
+		Name:              config.Name,
+		Addr:              config.Addr,
+		Handler:           lazyHandler(func() http.Handler { return registry.Handler() }),
+		ReadTimeout:       config.ReadTimeout,
+		ReadHeaderTimeout: config.ReadHeaderTimeout,
+		WriteTimeout:      config.WriteTimeout,
+		IdleTimeout:       config.IdleTimeout,
+		ShutdownTimeout:   config.ShutdownTimeout,
 	})
 }
 

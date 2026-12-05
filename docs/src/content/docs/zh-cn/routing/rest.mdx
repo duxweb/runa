@@ -94,6 +94,12 @@ POST /admin/users/import
 
 动作名是 `import`，路由名会基于 Resource 的 `Name("user")` 组合成 `user.import`。
 
+`Permission(action)` 返回该动作的完整路由名，包括路由组名称前缀。引用同一个动作权限时可以直接使用：
+
+```go
+permission := users.Permission("list")
+```
+
 ## 路由元数据
 
 Resource 会把名称、摘要、标签、权限标记、文档域等元数据应用到每条路由。

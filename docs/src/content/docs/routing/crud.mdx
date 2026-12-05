@@ -64,7 +64,7 @@ crud.New[User, UserQuery](users, userStore).
     Actions(crud.ListAction, crud.ShowAction, crud.CreateAction, crud.EditAction, crud.DeleteAction)
 ```
 
-By default, CRUD registers list, show, create, edit, and delete. Enable store, batch, import, export, or soft delete only when needed.
+By default, CRUD registers list, show, create, edit, and delete. `Actions` removes generated routes that are no longer selected, including when the builder was already created; call it again later to re-enable actions. Enable store, batch, import, export, or soft delete only when needed.
 
 ## Pagination, sorting, and filters
 

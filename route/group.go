@@ -27,7 +27,7 @@ type Group struct {
 func NewGroup(registry *Registry, prefix string, middlewares ...Middleware) *Group {
 	return &Group{
 		registry:    registry,
-		prefix:      cleanPath(prefix),
+		prefix:      CleanPath(prefix),
 		middlewares: append([]Middleware(nil), middlewares...),
 	}
 }
@@ -48,7 +48,7 @@ func (group *Group) Use(middlewares ...Middleware) *Group {
 func (group *Group) Group(prefix string, fn ...func(*Group)) *Group {
 	child := &Group{
 		registry:      group.registry,
-		prefix:        joinPath(group.prefix, prefix),
+		prefix:        JoinPath(group.prefix, prefix),
 		middlewares:   append([]Middleware(nil), group.middlewares...),
 		errors:        group.errors,
 		envelope:      group.envelope,
@@ -81,6 +81,9 @@ func (group *Group) Name(name string) *Group {
 	}
 	return group
 }
+
+// NameValue returns the group's route-name prefix.
+func (group *Group) NameValue() string { return group.name }
 
 // Doc sets OpenAPI document domains for the group.
 func (group *Group) Doc(names ...string) *Group {
@@ -235,7 +238,12 @@ func (group *Group) Any(path string, handler Handler) *Route {
 
 // Handle registers a route by method.
 func (group *Group) Handle(method string, path string, handler Handler) *Route {
-	fullPath := joinPath(group.prefix, path)
+	return group.registry.Register(group.NewRoute(method, path, handler))
+}
+
+// NewRoute creates an unregistered route for an atomic runtime registration.
+func (group *Group) NewRoute(method string, path string, handler Handler) *Route {
+	fullPath := JoinPath(group.prefix, path)
 	route := &Route{
 		Method:          strings.ToUpper(method),
 		Path:            fullPath,
@@ -259,10 +267,11 @@ func (group *Group) Handle(method string, path string, handler Handler) *Route {
 	if group.deprecatedSet {
 		route.DeprecatedFlag = group.deprecated
 	}
-	return group.registry.Register(route)
+	return route
 }
 
-func cleanPath(path string) string {
+// CleanPath normalizes a route prefix without trailing slashes.
+func CleanPath(path string) string {
 	if path == "" || path == "/" {
 		return ""
 	}
@@ -272,8 +281,9 @@ func cleanPath(path string) string {
 	return strings.TrimRight(path, "/")
 }
 
-func joinPath(prefix string, path string) string {
-	prefix = cleanPath(prefix)
+// JoinPath joins a prefix and route path with normalized slashes.
+func JoinPath(prefix string, path string) string {
+	prefix = CleanPath(prefix)
 	if path == "" || path == "/" {
 		if prefix == "" {
 			return "/"

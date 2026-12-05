@@ -11,6 +11,7 @@ import (
 
 func buildRuntime(registry *Registry) (http.Handler, error) {
 	mux := http.NewServeMux()
+	fallback := http.NewServeMux()
 	appPipeline := registry.ErrorPipeline()
 	appEnvelope := registry.EnvelopeDef()
 	appLang := registry.LangConfig()
@@ -18,7 +19,12 @@ func buildRuntime(registry *Registry) (http.Handler, error) {
 	appConfig := registry.ConfigDef()
 	appServices := registry.Services()
 	for _, item := range registry.Routes() {
-		route := item
+		snapshot := *item
+		route := &snapshot
+		target := mux
+		if route.FallbackRoute {
+			target = fallback
+		}
 		if route.EnvelopeDef == nil && !route.RawResponse {
 			route.EnvelopeDef = appEnvelope
 		}
@@ -47,17 +53,18 @@ func buildRuntime(registry *Registry) (http.Handler, error) {
 			}
 		}
 		if route.Method == "ANY" {
-			if err := handle(mux, route.Path, handler); err != nil {
+			if err := handle(target, route.Path, handler); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		if err := handle(mux, route.Method+" "+route.Path, handler); err != nil {
+		if err := handle(target, route.Method+" "+route.Path, handler); err != nil {
 			return nil, err
 		}
 	}
 	return muxHandler{
 		mux:        mux,
+		fallback:   fallback,
 		pipeline:   appPipeline,
 		lang:       appLang,
 		translator: appTranslator,
@@ -101,6 +108,7 @@ func paramNames(path string) []string {
 
 type muxHandler struct {
 	mux        *http.ServeMux
+	fallback   *http.ServeMux
 	pipeline   ErrorPipeline
 	lang       Lang
 	translator Translator
@@ -114,11 +122,15 @@ func (handler muxHandler) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		handler.mux.ServeHTTP(writer, request)
 		return
 	}
+	if _, pattern := handler.fallback.Handler(request); pattern != "" {
+		handler.fallback.ServeHTTP(writer, request)
+		return
+	}
 	requestScope := scope.New(request.Context(), scope.HTTP)
 	defer requestScope.Close()
 	ctx := NewContext(writer, request, nil, nil, requestScope)
 	injectContext(ctx, handler.lang, handler.translator, handler.config, handler.services)
-	if allow := allowedMethods(handler.mux, request); allow != "" {
+	if allow := allowedMethods(request, handler.mux, handler.fallback); allow != "" {
 		writer.Header().Set("Allow", allow)
 		_ = handler.pipeline.Handle(ctx, methodNotAllowedError{})
 		return
@@ -126,14 +138,20 @@ func (handler muxHandler) ServeHTTP(writer http.ResponseWriter, request *http.Re
 	_ = handler.pipeline.Handle(ctx, notFoundError{})
 }
 
-func allowedMethods(mux *http.ServeMux, request *http.Request) string {
+func allowedMethods(request *http.Request, muxes ...*http.ServeMux) string {
 	probe := request.Clone(request.Context())
 	methods := make([]string, 0, 8)
 	seen := make(map[string]bool)
 	for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
 		probe.Method = method
-		_, pattern := mux.Handler(probe)
-		if pattern == "" {
+		matched := false
+		for _, mux := range muxes {
+			if _, pattern := mux.Handler(probe); pattern != "" {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			continue
 		}
 		if method == "HEAD" && seen["GET"] {
@@ -155,6 +173,13 @@ func injectContext(
 	services map[string]any,
 ) {
 	ctx.setLangRuntime(lang, translator)
+	if language, ok := ctx.scope.Get("language").(string); ok && language != "" {
+		ctx.lang = language
+	}
+	ctx.scope.Set("language", ctx.Lang())
+	if ctx.scope.Get("trace_id") == nil && ctx.request.Header.Get("X-Request-ID") != "" {
+		ctx.scope.Set("trace_id", ctx.request.Header.Get("X-Request-ID"))
+	}
 	ctx.config = config
 	ctx.services = services
 }

@@ -141,3 +141,12 @@ func TestSecureCookiePrefixForcesSecure(t *testing.T) {
 		t.Fatalf("cookies = %#v", cookies)
 	}
 }
+
+func TestStatusRecorderFlushDelegatesToUnderlyingWriter(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	statusRecorder := NewStatusRecorder(recorder)
+	http.NewResponseController(statusRecorder).Flush()
+	if !recorder.Flushed {
+		t.Fatal("StatusRecorder.Flush did not flush the underlying ResponseWriter")
+	}
+}

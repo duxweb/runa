@@ -13,24 +13,26 @@ import (
 
 // HTTPConfig configures an HTTP host unit.
 type HTTPConfig struct {
-	Name            string
-	Addr            string
-	Handler         http.Handler
-	ReadTimeout     time.Duration
-	WriteTimeout    time.Duration
-	IdleTimeout     time.Duration
-	ShutdownTimeout time.Duration
+	Name              string
+	Addr              string
+	Handler           http.Handler
+	ReadTimeout       time.Duration
+	ReadHeaderTimeout time.Duration
+	WriteTimeout      time.Duration
+	IdleTimeout       time.Duration
+	ShutdownTimeout   time.Duration
 }
 
 // HTTPServer is a net/http based host unit.
 type HTTPServer struct {
-	name            string
-	addr            string
-	handler         http.Handler
-	readTimeout     time.Duration
-	writeTimeout    time.Duration
-	idleTimeout     time.Duration
-	shutdownTimeout time.Duration
+	name              string
+	addr              string
+	handler           http.Handler
+	readTimeout       time.Duration
+	readHeaderTimeout time.Duration
+	writeTimeout      time.Duration
+	idleTimeout       time.Duration
+	shutdownTimeout   time.Duration
 
 	mu       sync.Mutex
 	server   *http.Server
@@ -59,15 +61,20 @@ func NewHTTP(config HTTPConfig) *HTTPServer {
 	if shutdownTimeout <= 0 {
 		shutdownTimeout = 15 * time.Second
 	}
+	readHeaderTimeout := config.ReadHeaderTimeout
+	if readHeaderTimeout <= 0 {
+		readHeaderTimeout = 10 * time.Second
+	}
 	return &HTTPServer{
-		name:            name,
-		addr:            addr,
-		handler:         handler,
-		readTimeout:     config.ReadTimeout,
-		writeTimeout:    config.WriteTimeout,
-		idleTimeout:     config.IdleTimeout,
-		shutdownTimeout: shutdownTimeout,
-		status:          Created,
+		name:              name,
+		addr:              addr,
+		handler:           handler,
+		readTimeout:       config.ReadTimeout,
+		readHeaderTimeout: readHeaderTimeout,
+		writeTimeout:      config.WriteTimeout,
+		idleTimeout:       config.IdleTimeout,
+		shutdownTimeout:   shutdownTimeout,
+		status:            Created,
 	}
 }
 
@@ -97,11 +104,12 @@ func (server *HTTPServer) Start(ctx context.Context) error {
 	server.listener = listener
 	server.addr = listener.Addr().String()
 	server.server = &http.Server{
-		Addr:         server.addr,
-		Handler:      server.handler,
-		ReadTimeout:  server.readTimeout,
-		WriteTimeout: server.writeTimeout,
-		IdleTimeout:  server.idleTimeout,
+		Addr:              server.addr,
+		Handler:           server.handler,
+		ReadTimeout:       server.readTimeout,
+		ReadHeaderTimeout: server.readHeaderTimeout,
+		WriteTimeout:      server.writeTimeout,
+		IdleTimeout:       server.idleTimeout,
 	}
 	server.done = make(chan struct{})
 	server.watch = make(chan struct{})

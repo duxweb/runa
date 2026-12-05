@@ -86,9 +86,43 @@ func requestBodySchema[Input any]() (*TypeSchema, string) {
 		return nil, ""
 	}
 	bodyFields := make(map[string]*TypeSchema)
+	required := make([]string, 0)
 	contentType := core.MIMEApplicationJSON
+	collectBodyFields(valueType, bodyFields, &required, &contentType, nil)
+	if len(bodyFields) == 0 {
+		return nil, ""
+	}
+	return &TypeSchema{Type: "object", Properties: bodyFields, Required: required}, contentType
+}
+
+func collectBodyFields(valueType reflect.Type, bodyFields map[string]*TypeSchema, required *[]string, contentType *string, visited map[reflect.Type]bool) {
+	for valueType.Kind() == reflect.Pointer {
+		valueType = valueType.Elem()
+	}
+	if valueType.Kind() != reflect.Struct {
+		return
+	}
+	if visited == nil {
+		visited = make(map[reflect.Type]bool)
+	}
+	if visited[valueType] {
+		return
+	}
+	visited[valueType] = true
+	defer delete(visited, valueType)
+
 	for i := 0; i < valueType.NumField(); i++ {
 		field := valueType.Field(i)
+		if field.Anonymous {
+			ft := field.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct && !hasBindingTag(field) {
+				collectBodyFields(ft, bodyFields, required, contentType, visited)
+				continue
+			}
+		}
 		if field.PkgPath != "" {
 			continue
 		}
@@ -97,9 +131,9 @@ func requestBodySchema[Input any]() (*TypeSchema, string) {
 			continue
 		}
 		if source == "file" {
-			contentType = core.MIMEMultipartForm
-		} else if source == "form" && contentType != core.MIMEMultipartForm {
-			contentType = core.MIMEFormURLEncoded
+			*contentType = core.MIMEMultipartForm
+		} else if source == "form" && *contentType != core.MIMEMultipartForm {
+			*contentType = core.MIMEFormURLEncoded
 		}
 		if name == "" || name == "-" {
 			name = jsonName(field)
@@ -113,11 +147,10 @@ func requestBodySchema[Input any]() (*TypeSchema, string) {
 			schema.Default = value
 		}
 		bodyFields[name] = schema
+		if isRequiredField(field) {
+			*required = append(*required, name)
+		}
 	}
-	if len(bodyFields) == 0 {
-		return nil, ""
-	}
-	return &TypeSchema{Type: "object", Properties: bodyFields, Required: requiredFields(valueType, bodyFields)}, contentType
 }
 
 func typeSchema(valueType reflect.Type, visited map[reflect.Type]bool) *TypeSchema {
@@ -193,8 +226,28 @@ func structSchema(valueType reflect.Type, visited map[reflect.Type]bool) *TypeSc
 	defer delete(visited, valueType)
 
 	properties := make(map[string]*TypeSchema)
+	required := make([]string, 0)
+	collectStructProperties(valueType, properties, &required, visited)
+	return &TypeSchema{Type: "object", Properties: properties, Required: required}
+}
+
+func collectStructProperties(valueType reflect.Type, properties map[string]*TypeSchema, required *[]string, visited map[reflect.Type]bool) {
 	for i := 0; i < valueType.NumField(); i++ {
 		field := valueType.Field(i)
+		if field.Anonymous {
+			ft := field.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct && field.Tag.Get("json") == "" {
+				if !visited[ft] {
+					visited[ft] = true
+					collectStructProperties(ft, properties, required, visited)
+					delete(visited, ft)
+				}
+				continue
+			}
+		}
 		if field.PkgPath != "" {
 			continue
 		}
@@ -211,8 +264,10 @@ func structSchema(valueType reflect.Type, visited map[reflect.Type]bool) *TypeSc
 			schema.Default = value
 		}
 		properties[name] = schema
+		if isRequiredField(field) {
+			*required = append(*required, name)
+		}
 	}
-	return &TypeSchema{Type: "object", Properties: properties, Required: requiredFields(valueType, properties)}
 }
 
 func jsonName(field reflect.StructField) string {
@@ -245,5 +300,13 @@ func requiredFields(valueType reflect.Type, properties map[string]*TypeSchema) [
 }
 
 func isRequiredField(field reflect.StructField) bool {
-	return field.Tag.Get("required") == "true"
+	if field.Tag.Get("required") == "true" {
+		return true
+	}
+	for _, rule := range strings.Split(field.Tag.Get("validate"), ",") {
+		if strings.TrimSpace(rule) == "required" {
+			return true
+		}
+	}
+	return false
 }

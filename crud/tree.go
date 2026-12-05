@@ -7,7 +7,7 @@ import (
 	"github.com/duxweb/runa/core"
 )
 
-func treeItems(items []any, options TreeOptions) []any {
+func normalizeTreeOptions(options TreeOptions) TreeOptions {
 	if options.ID == "" {
 		options.ID = "id"
 	}
@@ -17,6 +17,11 @@ func treeItems(items []any, options TreeOptions) []any {
 	if options.Children == "" {
 		options.Children = "children"
 	}
+	return options
+}
+
+func treeItems(items []any, options TreeOptions) []any {
+	options = normalizeTreeOptions(options)
 	nodes := make([]core.Map, 0, len(items))
 	byID := make(map[string]core.Map, len(items))
 	for _, item := range items {
@@ -28,22 +33,39 @@ func treeItems(items []any, options TreeOptions) []any {
 			byID[id] = node
 		}
 	}
+	parentOf := make(map[string]string, len(nodes))
 	roots := make([]any, 0, len(nodes))
 	for _, node := range nodes {
+		id := valueString(node[options.ID])
 		parentID := valueString(node[options.ParentID])
-		if parentID == "" || parentID == "0" {
+		if parentID == "" || parentID == "0" || parentID == id {
 			roots = append(roots, node)
 			continue
 		}
 		parent := byID[parentID]
-		if parent == nil {
+		if parent == nil || createsTreeCycle(id, parentID, parentOf) {
 			roots = append(roots, node)
 			continue
+		}
+		if id != "" {
+			parentOf[id] = parentID
 		}
 		children, _ := parent[options.Children].([]any)
 		parent[options.Children] = append(children, node)
 	}
 	return roots
+}
+
+func createsTreeCycle(id string, parentID string, parentOf map[string]string) bool {
+	if id == "" {
+		return false
+	}
+	for cursor := parentID; cursor != ""; cursor = parentOf[cursor] {
+		if cursor == id {
+			return true
+		}
+	}
+	return false
 }
 
 func mapFromItem(item any) core.Map {
@@ -66,23 +88,47 @@ func mapFromItem(item any) core.Map {
 	if reflected.Kind() != reflect.Struct {
 		return core.Map{"value": item}
 	}
-	reflectedType := reflected.Type()
 	output := make(core.Map)
+	populateStructMap(reflected, output)
+	return output
+}
+
+func populateStructMap(reflected reflect.Value, output core.Map) {
+	reflectedType := reflected.Type()
+	embedded := make([]reflect.Value, 0)
 	for i := 0; i < reflected.NumField(); i++ {
 		field := reflectedType.Field(i)
+		if field.Anonymous && field.Tag.Get("json") == "" {
+			fieldVal := reflected.Field(i)
+			for fieldVal.Kind() == reflect.Pointer {
+				if fieldVal.IsNil() {
+					fieldVal = reflect.Value{}
+					break
+				}
+				fieldVal = fieldVal.Elem()
+			}
+			if fieldVal.IsValid() && fieldVal.Kind() == reflect.Struct {
+				embedded = append(embedded, fieldVal)
+				continue
+			}
+		}
 		if field.PkgPath != "" {
 			continue
 		}
 		name := fieldJSONName(field)
-		if name == "" {
-			name = field.Name
-		}
 		if name == "-" {
 			continue
 		}
-		output[name] = reflected.Field(i).Interface()
+		if name == "" {
+			name = field.Name
+		}
+		if _, exists := output[name]; !exists {
+			output[name] = reflected.Field(i).Interface()
+		}
 	}
-	return output
+	for _, fieldVal := range embedded {
+		populateStructMap(fieldVal, output)
+	}
 }
 
 func valueString(value any) string {

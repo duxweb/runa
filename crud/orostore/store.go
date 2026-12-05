@@ -4,6 +4,7 @@ package orostore
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 
@@ -14,6 +15,16 @@ import (
 )
 
 const txDBKey = "__orostore_tx_db"
+
+// Database returns the active CRUD transaction for module-local related queries.
+func Database[Model any](ctx *crud.Context[Model], fallback *oro.DB) *oro.DB {
+	if ctx != nil {
+		if tx, ok := ctx.Data[txDBKey].(*oro.DB); ok && tx != nil {
+			return tx
+		}
+	}
+	return fallback
+}
 
 // Store adapts an Oro database to CRUD.
 func Store[Model any](db *oro.DB) *OroStore[Model] {
@@ -102,15 +113,140 @@ func (store *OroStore[Model]) List(ctx *crud.Context[Model], query *oro.ModelQue
 		}
 		return models, core.ScrollMeta{Cursor: scroll.Cursor, Limit: limit, Next: next}, nil
 	default:
-		query = store.applySort(ctx, query)
-		page := ctx.Page()
-		total, err := query.Count(requestContext(ctx))
-		if err != nil {
-			return nil, nil, err
+		if tree := ctx.Tree(); tree != nil && !ctx.Filtered() && !ctx.HasDataScope() {
+			return store.listTree(ctx, query, *tree)
 		}
-		models, err := query.Offset(page.Offset).Limit(page.Limit).Get(requestContext(ctx))
-		return models, core.PageMeta{Page: page.Page, PageSize: page.PageSize, Total: int(total)}, err
+		return store.listPage(ctx, query)
 	}
+}
+
+func (store *OroStore[Model]) listPage(ctx *crud.Context[Model], query *oro.ModelQuery[Model]) ([]*Model, core.ListMeta, error) {
+	query = store.applySort(ctx, query)
+	page := ctx.Page()
+	total, err := query.Count(requestContext(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	models, err := query.Offset(page.Offset).Limit(page.Limit).Get(requestContext(ctx))
+	return models, core.PageMeta{Page: page.Page, PageSize: page.PageSize, Total: int(total)}, err
+}
+
+func (store *OroStore[Model]) listTree(ctx *crud.Context[Model], baseQuery *oro.ModelQuery[Model], tree crud.TreeOptions) ([]*Model, core.ListMeta, error) {
+	schema := store.schema(ctx)
+	if schema == nil {
+		return store.listPage(ctx, baseQuery)
+	}
+	idField := store.fieldName(ctx, tree.ID)
+	parentField := store.fieldName(ctx, tree.ParentID)
+	idMeta, okID := schema.FieldByGo[idField]
+	parentMeta, okParent := schema.FieldByGo[parentField]
+	if !okID || !okParent {
+		return store.listPage(ctx, baseQuery)
+	}
+
+	reqCtx := requestContext(ctx)
+	parentType := fieldElemType[Model](parentMeta.Index)
+	rootQuery := baseQuery.Where(treeRootCondition(parentField, parentType))
+	page := ctx.Page()
+	total, err := rootQuery.Count(reqCtx)
+	if err != nil {
+		return nil, nil, err
+	}
+	roots, err := store.applySort(ctx, rootQuery).Offset(page.Offset).Limit(page.Limit).Get(reqCtx)
+	if err != nil {
+		return nil, nil, err
+	}
+	meta := core.PageMeta{Page: page.Page, PageSize: page.PageSize, Total: int(total)}
+	if len(roots) == 0 {
+		return roots, meta, nil
+	}
+
+	const (
+		maxTreeDepth = 64
+		chunkSize    = 200
+	)
+	seen := make(map[string]struct{}, len(roots))
+	all, frontier := collectTreeFrontier(roots, idMeta.Index, parentType, seen)
+	for depth := 0; depth < maxTreeDepth && len(frontier) > 0; depth++ {
+		nextFrontier := make([]any, 0)
+		for start := 0; start < len(frontier); start += chunkSize {
+			end := start + chunkSize
+			if end > len(frontier) {
+				end = len(frontier)
+			}
+			children, err := store.applySort(ctx, baseQuery.Where(oro.Field(parentField).In(frontier[start:end]...))).Get(reqCtx)
+			if err != nil {
+				return nil, nil, err
+			}
+			added, batchNext := collectTreeFrontier(children, idMeta.Index, parentType, seen)
+			all = append(all, added...)
+			nextFrontier = append(nextFrontier, batchNext...)
+		}
+		frontier = nextFrontier
+	}
+	return all, meta, nil
+}
+
+func fieldElemType[Model any](index []int) reflect.Type {
+	var zero Model
+	typ := reflect.TypeOf(zero)
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ.Kind() != reflect.Struct {
+		return nil
+	}
+	fieldType := typ.FieldByIndex(index).Type
+	for fieldType.Kind() == reflect.Pointer {
+		fieldType = fieldType.Elem()
+	}
+	return fieldType
+}
+
+func treeRootCondition(parentField string, parentType reflect.Type) oro.Condition {
+	if parentType == nil {
+		return oro.Field(parentField).IsNull()
+	}
+	if parentType.Kind() == reflect.String {
+		return oro.Or(
+			oro.Field(parentField).IsNull(),
+			oro.Field(parentField).Eq(""),
+			oro.Field(parentField).Eq("0"),
+		)
+	}
+	return oro.Or(
+		oro.Field(parentField).IsNull(),
+		oro.Field(parentField).Eq(reflect.Zero(parentType).Interface()),
+	)
+}
+
+func collectTreeFrontier[Model any](models []*Model, idIndex []int, parentType reflect.Type, seen map[string]struct{}) ([]*Model, []any) {
+	added := make([]*Model, 0, len(models))
+	frontier := make([]any, 0, len(models))
+	for _, model := range models {
+		idVal := modelFieldValue(model, idIndex)
+		if !idVal.IsValid() {
+			continue
+		}
+		raw := idVal.Interface()
+		key := fmt.Sprint(raw)
+		if key == "" {
+			continue
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		added = append(added, model)
+		if parentType != nil {
+			if casted, ok := castToType(raw, parentType); ok {
+				frontier = append(frontier, casted)
+				continue
+			}
+		}
+		frontier = append(frontier, raw)
+	}
+	return added, frontier
 }
 
 // Show returns one model.
@@ -133,27 +269,7 @@ func (store *OroStore[Model]) Create(ctx *crud.Context[Model]) (*Model, error) {
 
 // Edit updates the current model and returns a fresh copy.
 func (store *OroStore[Model]) Edit(ctx *crud.Context[Model], query *oro.ModelQuery[Model]) (*Model, error) {
-	fields := store.writeFields(ctx, ctx.Dirty())
-	if len(fields) == 0 {
-		scoped, err := store.queryByKey(ctx, query)
-		if err != nil {
-			return nil, err
-		}
-		_, err = scoped.Update(requestContext(ctx), store.modelValues(ctx, nil))
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		scoped, err := store.queryByKey(ctx, query)
-		if err != nil {
-			return nil, err
-		}
-		_, err = scoped.Update(requestContext(ctx), store.modelValues(ctx, fields), oro.Only(fields...))
-		if err != nil {
-			return nil, err
-		}
-	}
-	return store.Show(ctx, query)
+	return store.update(ctx, query, store.writeFields(ctx, ctx.Dirty()))
 }
 
 // Store updates selected fields and returns a fresh copy.
@@ -162,12 +278,26 @@ func (store *OroStore[Model]) Store(ctx *crud.Context[Model], query *oro.ModelQu
 	if len(writeFields) == 0 {
 		return store.Show(ctx, query)
 	}
+	return store.update(ctx, query, writeFields)
+}
+
+func (store *OroStore[Model]) update(ctx *crud.Context[Model], query *oro.ModelQuery[Model], fields []string) (*Model, error) {
 	scoped, err := store.queryByKey(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := scoped.Update(requestContext(ctx), store.modelValues(ctx, writeFields), oro.Only(writeFields...)); err != nil {
+	var options []oro.WriteOption
+	if len(fields) != 0 {
+		options = append(options, oro.Only(fields...))
+	}
+	rows, err := scoped.Update(requestContext(ctx), store.modelValues(ctx, fields), options...)
+	if err != nil {
 		return nil, err
+	}
+	if ctx.HasDataScope() && rows == 0 {
+		// MySQL can report zero for an unchanged match. Use a current read rather
+		// than the transaction's earlier snapshot to distinguish a lost match.
+		query = query.LockForUpdate()
 	}
 	return store.Show(ctx, query)
 }
@@ -178,8 +308,8 @@ func (store *OroStore[Model]) Delete(ctx *crud.Context[Model], query *oro.ModelQ
 	if err != nil {
 		return err
 	}
-	_, err = scoped.Delete(requestContext(ctx))
-	return err
+	rows, err := scoped.Delete(requestContext(ctx))
+	return scopedMatch(ctx, rows, err)
 }
 
 // Tx runs fn in an Oro transaction.
@@ -218,7 +348,8 @@ func (store *OroStore[Model]) Restore(ctx *crud.Context[Model], query *oro.Model
 	if err != nil {
 		return nil, err
 	}
-	if _, err := query.Restore(requestContext(ctx)); err != nil {
+	rows, err := query.Restore(requestContext(ctx))
+	if err := scopedMatch(ctx, rows, err); err != nil {
 		return nil, err
 	}
 	return store.one(ctx, store.applyRelations(ctx, query.WithDeleted()))
@@ -230,8 +361,8 @@ func (store *OroStore[Model]) Destroy(ctx *crud.Context[Model], query *oro.Model
 	if err != nil {
 		return err
 	}
-	_, err = scoped.ForceDelete(requestContext(ctx))
-	return err
+	rows, err := scoped.ForceDelete(requestContext(ctx))
+	return scopedMatch(ctx, rows, err)
 }
 
 // Export streams models by chunk.
@@ -253,7 +384,35 @@ func (store *OroStore[Model]) queryByKey(ctx *crud.Context[Model], query *oro.Mo
 	if !ok {
 		return nil, fmt.Errorf("crud key %s is required", ctx.Key())
 	}
-	return query.Where(key, value), nil
+	// The explicit predicate also satisfies Oro's write-safety check, which runs
+	// before Apply. The finalizer enforces it outside any business disjunction.
+	query = query.Where(key, value)
+	if ctx.HasDataScope() {
+		query = query.Apply(scopedKey{field: key, value: value})
+	}
+	return query, nil
+}
+
+type scopedKey struct {
+	field string
+	value any
+}
+
+func (scopedKey) ApplyOro(*oro.ApplyContext) error { return nil }
+
+func (key scopedKey) AfterApplyOro(ctx *oro.ApplyContext) error {
+	if !ctx.IsQueryMode() {
+		return nil
+	}
+	ctx.Spec.Where = []oro.Condition{oro.And(ctx.Spec.Where...)}
+	return ctx.Where(key.field, key.value)
+}
+
+func scopedMatch[Model any](ctx *crud.Context[Model], rows int64, err error) error {
+	if err == nil && ctx.HasDataScope() && rows == 0 {
+		return ctx.Error(http.StatusNotFound, "not found")
+	}
+	return err
 }
 
 func requestContext[Model any](ctx *crud.Context[Model]) context.Context {

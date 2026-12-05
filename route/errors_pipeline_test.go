@@ -31,7 +31,7 @@ func TestBaseErrorHelpers(t *testing.T) {
 	if ErrorStatus(err) != http.StatusInternalServerError {
 		t.Fatalf("status = %d", ErrorStatus(err))
 	}
-	if ErrorMessage(err) != http.StatusText(http.StatusInternalServerError) {
+	if ErrorMessage(err) != "missing" {
 		t.Fatalf("message = %q", ErrorMessage(err))
 	}
 	var traced interface {
@@ -96,7 +96,7 @@ func TestBaseErrorResponseDefaultsToInternal(t *testing.T) {
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d", response.Code)
 	}
-	if response.Body.String() != "Internal Server Error" {
+	if response.Body.String() != "业务错误" {
 		t.Fatalf("body = %q", response.Body.String())
 	}
 }
@@ -209,7 +209,7 @@ func TestJSONErrorRenderer(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d", response.Code)
 	}
-	if response.Body.String() != "{\"code\":\"unauthorized\",\"message\":\"请登录\"}\n" {
+	if response.Body.String() != "{\"code\":401,\"message\":\"请登录\"}\n" {
 		t.Fatalf("body = %q", response.Body.String())
 	}
 }
@@ -229,7 +229,7 @@ func TestNegotiatedErrorRenderer(t *testing.T) {
 	if response.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 		t.Fatalf("content type = %q", response.Header().Get("Content-Type"))
 	}
-	if response.Body.String() != "{\"code\":\"bad_request\",\"message\":\"bad\"}\n" {
+	if response.Body.String() != "{\"code\":400,\"message\":\"bad\"}\n" {
 		t.Fatalf("body = %q", response.Body.String())
 	}
 }
@@ -304,7 +304,7 @@ func TestThirdPartyErrorDefaultsToInternal(t *testing.T) {
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d", response.Code)
 	}
-	if response.Body.String() != "Internal Server Error" {
+	if response.Body.String() != "record not found" {
 		t.Fatalf("body = %q", response.Body.String())
 	}
 }

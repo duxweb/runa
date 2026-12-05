@@ -53,6 +53,14 @@ func (recorder *StatusRecorder) Written() bool {
 	return recorder.status != 0
 }
 
+// Flush forwards flushing through the underlying response writer.
+func (recorder *StatusRecorder) Flush() {
+	if recorder.status == 0 {
+		recorder.status = http.StatusOK
+	}
+	_ = http.NewResponseController(recorder.writer).Flush()
+}
+
 // Unwrap returns the underlying response writer.
 func (recorder *StatusRecorder) Unwrap() http.ResponseWriter {
 	return recorder.writer

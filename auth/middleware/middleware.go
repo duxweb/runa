@@ -9,7 +9,30 @@ import (
 	"github.com/duxweb/runa/core"
 	"github.com/duxweb/runa/route"
 	"github.com/duxweb/runa/session"
+	sessionmiddleware "github.com/duxweb/runa/session/middleware"
 )
+
+const authLocalKey = "runa.auth"
+
+// Info returns the authenticated identity stored on the request context.
+func Info(ctx *route.Context) *auth.Info {
+	if ctx == nil {
+		return nil
+	}
+	if info, ok := ctx.Locals(authLocalKey).(*auth.Info); ok && info != nil {
+		return info
+	}
+	return auth.InfoFromContext(ctx.Context())
+}
+
+// SetInfo stores the authenticated identity on both the route locals and request context.
+func SetInfo(ctx *route.Context, info *auth.Info) {
+	if ctx == nil {
+		return
+	}
+	ctx.Locals(authLocalKey, info)
+	ctx.SetContext(auth.WithInfo(ctx.Context(), info))
+}
 
 // Use enforces one of the named authenticators.
 func Use(names ...string) route.Middleware {
@@ -34,7 +57,7 @@ func Permission(checkers ...auth.PermissionChecker) route.Middleware {
 			}
 			id := routeID(ctx.Route())
 			if id == "" {
-				return ctx.Error(http.StatusForbidden, "权限标识不能为空")
+				return ctx.Error(http.StatusForbidden, "A permission identifier is required")
 			}
 			active := checker
 			if active == nil {
@@ -84,7 +107,11 @@ func authMiddleware(optional bool, names ...string) route.Middleware {
 			}
 			mode := routeAuthMode(ctx.Route())
 			isOptional := optional || mode == "optional"
-			info, err := authenticate(ctx, names...)
+			info := auth.InfoFromContext(ctx.Context())
+			var err error
+			if info == nil {
+				info, err = authenticate(ctx, names...)
+			}
 			if err != nil {
 				if isOptional && auth.IsNoCredentials(err) {
 					return next(ctx)
@@ -95,9 +122,9 @@ func authMiddleware(optional bool, names ...string) route.Middleware {
 				if isOptional {
 					return next(ctx)
 				}
-				return ctx.Error(http.StatusUnauthorized, "请登录后再访问")
+				return ctx.Error(http.StatusUnauthorized, "Authentication is required")
 			}
-			ctx.Locals("runa.auth", info)
+			SetInfo(ctx, info)
 			return next(ctx)
 		}
 	}
@@ -119,7 +146,7 @@ func authenticate(ctx *route.Context, names ...string) (*auth.Info, error) {
 			errs = append(errs, errors.New("auth "+name+" is not registered"))
 			continue
 		}
-		info, err := authenticator.Authenticate(authContext{Context: ctx})
+		info, err := authenticator.Authenticate(authContext{requestContext: ctx})
 		if err == nil && info != nil {
 			info.Name = name
 			if info.Data == nil {
@@ -144,12 +171,14 @@ func authenticate(ctx *route.Context, names ...string) (*auth.Info, error) {
 	return nil, nil
 }
 
-type authContext struct {
-	*route.Context
-}
+type requestContext = route.Context
+
+type authContext struct{ *requestContext }
+
+var _ auth.Context = authContext{}
 
 func (ctx authContext) Session(name ...string) *session.Session {
-	registry := ctx.Context.Service[*session.Registry]()
+	registry := ctx.requestContext.Service[*session.Registry]()
 	if registry == nil {
 		return nil
 	}
@@ -157,43 +186,11 @@ func (ctx authContext) Session(name ...string) *session.Session {
 	if len(name) > 0 && name[0] != "" {
 		value = name[0]
 	}
-	localKey := "runa.session." + value
-	if cached, ok := ctx.Locals(localKey).(*session.Session); ok {
-		return cached
-	}
-	options, ok := registry.Options(value)
-	if !ok {
-		return nil
-	}
-	raw := ""
-	if cookie, err := ctx.Request().Cookie(options.CookieName); err == nil {
-		raw = cookie.Value
-	}
-	sess, err := registry.Load(ctx.Context.Context(), value, raw, func(name string, value string, options session.CookieOptions) {
-		writeCookie(ctx.Context, name, value, options)
-	})
+	sess, err := sessionmiddleware.Resolve(ctx.requestContext, registry, value)
 	if err != nil {
 		return nil
 	}
-	ctx.Locals(localKey, sess)
-	ctx.AddSaver(sess.Save)
 	return sess
-}
-
-func writeCookie(ctx *route.Context, name string, value string, options session.CookieOptions) {
-	cookie := &http.Cookie{
-		Name:        name,
-		Value:       value,
-		Path:        options.Path,
-		Domain:      options.Domain,
-		Expires:     options.Expires,
-		MaxAge:      options.MaxAge,
-		Secure:      options.Secure,
-		HttpOnly:    options.HTTPOnly,
-		SameSite:    options.SameSite,
-		Partitioned: options.Partitioned,
-	}
-	http.SetCookie(ctx.Response(), cookie)
 }
 
 func registry(ctx *route.Context) *auth.Registry {

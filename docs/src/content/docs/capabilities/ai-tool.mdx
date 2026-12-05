@@ -1,0 +1,49 @@
+---
+title: "AI Tool Registry"
+description: "Typed, permissioned tools without an Eino dependency"
+---
+
+The optional `ai/tool` module stores typed tool definitions, generates JSON Schemas from Go types, and invokes handlers with validated JSON. It does not depend on Eino, so applications can share the registry with an API, an Agent, or an MCP adapter without installing model code.
+
+## Install
+
+```sh
+go get github.com/duxweb/runa/ai/tool
+```
+
+## Define a tool
+
+```go
+type RefundInput struct {
+    OrderID uint64 `json:"order_id"`
+}
+
+type RefundOutput struct {
+    Refunded bool `json:"refunded"`
+}
+
+registry := tool.NewRegistry()
+err := registry.Register(tool.Define[RefundInput, RefundOutput]{
+    Name:        "shop.order.refund",
+    Description: "Refund a paid order",
+    Permission:  "shop.order.refund",
+    Risk:        tool.Write,
+    Handler: func(ctx context.Context, input RefundInput) (RefundOutput, error) {
+        return service.Refund(ctx, input.OrderID)
+    },
+})
+```
+
+`Read`, `Write`, and `Destructive` are metadata for the caller's approval policy. The registry filters definitions by the permission callback, rejects unknown input fields, validates the JSON Schema, and returns output as JSON.
+
+```go
+for _, definition := range registry.Visible(checkPermission) {
+    encoded, err := definition.Invoke(ctx, arguments)
+    if err != nil {
+        return err
+    }
+    _ = encoded
+}
+```
+
+Registries support concurrent reads and runtime `Register` and `Remove` operations. A duplicate name is rejected; removing an unknown name is a no-op.

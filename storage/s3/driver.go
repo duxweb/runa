@@ -265,6 +265,9 @@ func (driver *driver) Copy(ctx context.Context, from string, to string, options 
 		Key:        aws.String(toKey),
 		CopySource: aws.String(copySource(driver.options.bucket, fromKey)),
 	}
+	if options.CopySourceIfMatch != "" {
+		input.CopySourceIfMatch = aws.String(options.CopySourceIfMatch)
+	}
 	if options.ContentType != "" {
 		input.ContentType = aws.String(options.ContentType)
 		input.MetadataDirective = types.MetadataDirectiveReplace

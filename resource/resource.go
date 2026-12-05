@@ -28,7 +28,7 @@ type Resource struct {
 func New(group *route.Group, path string) *Resource {
 	return &Resource{
 		group:  group,
-		path:   cleanPath(path),
+		path:   route.CleanPath(path),
 		meta:   make(core.Map),
 		flags:  make(core.Map),
 		routes: make(map[string]*route.Route),
@@ -49,6 +49,14 @@ func (res *Resource) Name(name string) *Resource {
 
 // NameValue returns the resource name.
 func (res *Resource) NameValue() string { return res.name }
+
+// Permission returns the full route name used for an action permission.
+func (res *Resource) Permission(action string) string {
+	if res.group == nil {
+		return joinName(res.name, action)
+	}
+	return joinName(joinName(res.group.NameValue(), res.name), action)
+}
 
 // Summary sets the resource summary.
 func (res *Resource) Summary(value string) *Resource {
@@ -126,8 +134,14 @@ func (res *Resource) Route(name string) *route.Route {
 	return res.routes[name]
 }
 
+// ApplyTo applies resource defaults to a route registered by an adapter such
+// as CRUD. It preserves the route group's path and middleware.
+func (res *Resource) ApplyTo(action string, item *route.Route) {
+	res.apply(action, item)
+}
+
 func (res *Resource) route(method string, action string, path string, handler route.Handler) *route.Route {
-	fullPath := joinPath(res.path, path)
+	fullPath := route.JoinPath(res.path, path)
 	item := res.group.Handle(method, fullPath, handler)
 	res.apply(action, item)
 	return item
@@ -200,33 +214,6 @@ func defaultSummary(summary string, action string) string {
 	default:
 		return summary
 	}
-}
-
-func cleanPath(path string) string {
-	if path == "" || path == "/" {
-		return ""
-	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	return strings.TrimRight(path, "/")
-}
-
-func joinPath(prefix string, path string) string {
-	prefix = cleanPath(prefix)
-	if path == "" || path == "/" {
-		if prefix == "" {
-			return "/"
-		}
-		return prefix
-	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	if prefix == "" {
-		return path
-	}
-	return prefix + path
 }
 
 func joinName(prefix string, name string) string {

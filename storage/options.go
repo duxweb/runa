@@ -34,8 +34,9 @@ type DiskOptions struct {
 
 // FileOptions stores file operation metadata.
 type FileOptions struct {
-	ContentType string
-	Meta        core.Map
+	ContentType       string
+	Meta              core.Map
+	CopySourceIfMatch string
 }
 
 // ListOptions stores object listing controls.
@@ -117,6 +118,11 @@ func Meta(key string, value any) DiskOption {
 // ContentType sets content type for one write/sign operation.
 func ContentType(value string) FileOption {
 	return fileOptionFunc(func(options *FileOptions) { options.ContentType = value })
+}
+
+// CopyIfMatch requires this source ETag for S3 copy or move operations.
+func CopyIfMatch(value string) FileOption {
+	return fileOptionFunc(func(options *FileOptions) { options.CopySourceIfMatch = value })
 }
 
 // FileMeta stores arbitrary file operation metadata.

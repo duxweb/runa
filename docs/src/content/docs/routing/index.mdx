@@ -151,6 +151,19 @@ if err := http.ListenAndServe(":8080", registry.Handler()); err != nil {
 
 This only uses `route` and does not enter the Runa application lifecycle. It fits very small experiments or embedding into an existing `net/http` project.
 
+## Fallback routes and exact homepages
+
+```go
+registry.Get("/{$}", welcome).Fallback()
+registry.Get("/{page...}", cms)
+```
+
+Fallback routes are consulted only when no ordinary route matches the request.
+They can provide a framework welcome page that a website module takes over
+without depending on registration order. `/{$}` matches only the root; `/`
+uses Go ServeMux's subtree behavior. An exact-root fallback does not hide
+missing URLs. Method-not-allowed responses retain the combined allowed methods.
+
 ## List routes
 
 After installing `route.Provider`, list registered routes:

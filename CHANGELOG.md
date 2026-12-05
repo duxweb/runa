@@ -4,6 +4,15 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ## [Unreleased]
 
+### Added
+
+- Added fallback routes and `Context.Negotiate`, with weighted Accept matching, media-range specificity and `Vary: Accept`. Negotiated errors can prefer JSON by default.
+- Added `storage.CopyIfMatch` for conditional S3 copy/move operations, so a verified upload cannot be replaced before publication.
+- Added runtime listener removal, priority-ordered JSON listeners with payload write-back, and isolated listener errors.
+- Added `resource.Resource.Permission` to return the full action route name, including the route-group name prefix.
+- Added the optional `ai/tool` module with typed JSON Schema tool definitions, permission filtering, risk metadata, and runtime registration/removal.
+- Added route removal and made CRUD `Actions` unregister generated endpoints that are no longer enabled.
+
 ## v0.1.4 - 2026-10-23
 
 ### Added

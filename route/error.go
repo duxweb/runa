@@ -253,14 +253,18 @@ type JSONErrorRenderer struct{}
 
 // RenderError renders a JSON error.
 func (JSONErrorRenderer) RenderError(ctx *Context, err error) error {
+	status := errorStatus(err)
 	payload := core.Map{
-		"code":    errorCode(err),
+		"code":    status,
 		"message": ctx.T(errorMessage(err), errorParams(err)),
+	}
+	if key := explicitErrorCode(err); key != "" {
+		payload["error"] = key
 	}
 	if validation := validationError(err); validation != nil {
 		payload["errors"] = validation
 	}
-	return ctx.Status(errorStatus(err)).JSON(payload)
+	return ctx.Status(status).JSON(payload)
 }
 
 // XMLErrorRenderer renders XML errors.
@@ -286,17 +290,33 @@ func (HTMLErrorRenderer) RenderError(ctx *Context, err error) error {
 }
 
 // NegotiatedErrorRenderer renders errors based on Accept header.
-type NegotiatedErrorRenderer struct{}
+type NegotiatedErrorRenderer struct {
+	// Default is preferred for empty or wildcard Accept; it defaults to text/plain.
+	Default string
+}
 
 // RenderError renders an error based on Accept header.
-func (NegotiatedErrorRenderer) RenderError(ctx *Context, err error) error {
-	accept := ctx.Header[string]("Accept")
-	switch {
-	case strings.Contains(accept, "application/json"):
+func (renderer NegotiatedErrorRenderer) RenderError(ctx *Context, err error) error {
+	offers := []string{"text/plain", "application/json", "application/xml", "text/xml", "text/html"}
+	if renderer.Default != "" {
+		for index, offer := range offers {
+			if offer == renderer.Default {
+				preferred := append([]string{offer}, offers[:index]...)
+				offers = append(preferred, offers[index+1:]...)
+				break
+			}
+		}
+	}
+	selected := ctx.Negotiate(offers...)
+	if selected == "" {
+		selected = offers[0]
+	}
+	switch selected {
+	case "application/json":
 		return JSONErrorRenderer{}.RenderError(ctx, err)
-	case strings.Contains(accept, "application/xml"), strings.Contains(accept, "text/xml"):
+	case "application/xml", "text/xml":
 		return XMLErrorRenderer{}.RenderError(ctx, err)
-	case strings.Contains(accept, "text/html"):
+	case "text/html":
 		return HTMLErrorRenderer{}.RenderError(ctx, err)
 	default:
 		return TextErrorRenderer{}.RenderError(ctx, err)
@@ -335,11 +355,25 @@ func errorMessage(err error) string {
 	if errors.As(err, &message) && message.ErrorMessage() != "" {
 		return message.ErrorMessage()
 	}
-	status := errorStatus(err)
-	if status >= 500 {
-		return http.StatusText(status)
+	if text := strings.TrimSpace(err.Error()); text != "" {
+		return text
 	}
-	return err.Error()
+	return http.StatusText(errorStatus(err))
+}
+
+func explicitErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.Code
+	}
+	var code interface{ ErrorCode() string }
+	if errors.As(err, &code) {
+		return code.ErrorCode()
+	}
+	return ""
 }
 
 func errorCode(err error) string {

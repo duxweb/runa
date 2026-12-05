@@ -76,6 +76,7 @@ type TreeOptions struct {
 	ID       string
 	ParentID string
 	Children string
+	Paginate bool
 }
 
 // SortField maps public sort names to store fields.
@@ -144,6 +145,7 @@ func (callbacks actionCallbacks[T]) first(action Action) (T, bool) {
 }
 
 type builderOptions struct {
+	listDataField string
 	key           string
 	pageSize      int
 	pageMax       int

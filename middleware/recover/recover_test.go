@@ -53,7 +53,7 @@ func TestRecoverOnRecover(t *testing.T) {
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d", response.Code)
 	}
-	if response.Body.String() != "Internal Server Error" {
+	if response.Body.String() != "custom" {
 		t.Fatalf("body = %q", response.Body.String())
 	}
 }

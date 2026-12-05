@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/duxweb/runa/core"
+	runalog "github.com/duxweb/runa/log"
 	"github.com/duxweb/runa/task"
 )
 
@@ -19,6 +20,18 @@ type EventOf[T any] struct {
 	Meta    core.Map
 	Time    time.Time
 }
+
+// RawEvent exposes a JSON event payload to a listener that does not share the
+// emitter's Go payload type.
+type RawEvent struct {
+	Name    string
+	Payload json.RawMessage
+	Meta    core.Map
+	Time    time.Time
+}
+
+// RawListener handles a JSON event payload.
+type RawListener func(ctx context.Context, event *RawEvent) error
 
 // Listener handles an event payload.
 type Listener[T any] func(ctx context.Context, event *EventOf[T]) error
@@ -38,6 +51,7 @@ type ListenerOptions struct {
 	Name     string
 	Priority int
 	Queue    string
+	Isolated bool
 	Meta     core.Map
 }
 
@@ -54,6 +68,7 @@ type Info struct {
 	Priority int
 	Queue    string
 	Async    bool
+	Isolated bool
 	Source   string
 	Meta     core.Map
 }
@@ -94,6 +109,7 @@ func (registry *Registry) On[T any](name string, listener Listener[T], options .
 		listener:    opts.Name,
 		priority:    opts.Priority,
 		queue:       opts.Queue,
+		isolated:    opts.Isolated,
 		meta:        core.CloneMap(opts.Meta),
 		payloadType: payloadType,
 		payloadName: core.TypeName(payloadType),
@@ -105,16 +121,118 @@ func (registry *Registry) On[T any](name string, listener Listener[T], options .
 			return listener(ctx, &EventOf[T]{Name: eventName, Payload: value, Meta: meta, Time: core.Now()})
 		},
 	}
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
 	if entry.listener == "" {
-		entry.listener = defaultListenerName(payloadType, len(registry.listeners[name])+1)
+		entry.listener = nextDefaultListenerName(payloadType, registry.listeners[name])
+	}
+	registry.listeners[name] = append(registry.listeners[name], entry)
+}
+
+// OnRaw registers a listener that receives and may modify an event's JSON
+// payload without requiring the emitter's Go payload type.
+func (registry *Registry) OnRaw(name string, listener RawListener, options ...ListenerOption) {
+	if name == "" || listener == nil {
+		return
+	}
+	opts := ListenerOptions{Meta: make(core.Map)}
+	for _, option := range options {
+		if option != nil {
+			option.ApplyEventListener(&opts)
+		}
+	}
+	entry := listenerEntry{
+		event:       name,
+		listener:    opts.Name,
+		priority:    opts.Priority,
+		queue:       opts.Queue,
+		isolated:    opts.Isolated,
+		meta:        core.CloneMap(opts.Meta),
+		payloadName: "json",
+		raw:         true,
+		rawCall: func(ctx context.Context, event *RawEvent) error {
+			return listener(ctx, event)
+		},
 	}
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
+	if entry.listener == "" {
+		entry.listener = nextDefaultListenerName(reflect.TypeOf(json.RawMessage{}), registry.listeners[name])
+	}
 	registry.listeners[name] = append(registry.listeners[name], entry)
+}
+
+// Off removes listeners matching an event and listener name. It remains
+// available after Freeze so runtime-managed listeners can be unloaded.
+func (registry *Registry) Off(name, listener string) bool {
+	if name == "" || listener == "" {
+		return false
+	}
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	entries := registry.listeners[name]
+	kept := 0
+	for _, entry := range entries {
+		if entry.listener == listener {
+			continue
+		}
+		entries[kept] = entry
+		kept++
+	}
+	if kept == len(entries) {
+		return false
+	}
+	for index := kept; index < len(entries); index++ {
+		entries[index] = listenerEntry{}
+	}
+	if kept == 0 {
+		delete(registry.listeners, name)
+	} else {
+		registry.listeners[name] = entries[:kept]
+	}
+	return true
 }
 
 // Emit emits one typed event.
 func (registry *Registry) Emit[T any](ctx context.Context, name string, payload T, options ...EmitOption) error {
+	_, err := registry.emit(ctx, name, payload, core.TypeOf[T](), options...)
+	return err
+}
+
+// EmitRaw publishes JSON through the same ordered listeners as a typed event.
+// Changes made by synchronous listeners are written back to the payload.
+func (registry *Registry) EmitRaw(ctx context.Context, name string, payload *json.RawMessage, options ...EmitOption) error {
+	if payload == nil || !json.Valid(*payload) {
+		return fmt.Errorf("event %s payload must be valid JSON", name)
+	}
+	var value any = *payload
+	payloadType := reflect.TypeOf(json.RawMessage{})
+	entries, _ := registry.entries(name)
+	for _, entry := range entries {
+		if entry.raw {
+			continue
+		}
+		payloadType = entry.payloadType
+		decoded := reflect.New(payloadType)
+		if err := json.Unmarshal(*payload, decoded.Interface()); err != nil {
+			return err
+		}
+		elem := decoded.Elem()
+		if payloadType.Kind() == reflect.Pointer && elem.IsNil() {
+			return fmt.Errorf("event %s payload cannot be null", name)
+		}
+		value = elem.Interface()
+		break
+	}
+	result, err := registry.emit(ctx, name, value, payloadType, options...)
+	if err != nil {
+		return err
+	}
+	*payload, err = json.Marshal(result)
+	return err
+}
+
+func (registry *Registry) emit(ctx context.Context, name string, payload any, payloadType reflect.Type, options ...EmitOption) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -125,18 +243,25 @@ func (registry *Registry) Emit[T any](ctx context.Context, name string, payload 
 		}
 	}
 	entries, dispatcher := registry.entries(name)
-	payloadType := core.TypeOf[T]()
+	current := payload
 	for _, entry := range entries {
-		if entry.payloadType != payloadType {
-			return fmt.Errorf("event %s payload type mismatch: got %s want %s", name, core.TypeName(payloadType), entry.payloadName)
+		if !entry.raw && entry.payloadType != payloadType {
+			return current, fmt.Errorf("event %s payload type mismatch: got %s want %s", name, core.TypeName(payloadType), entry.payloadName)
 		}
 		if entry.queue != "" {
 			if dispatcher == nil {
-				return fmt.Errorf("event %s async dispatcher is not configured", name)
+				return current, fmt.Errorf("event %s async dispatcher is not configured", name)
 			}
-			body, err := json.Marshal(payload)
+			body, err := json.Marshal(current)
 			if err != nil {
-				return err
+				return current, err
+			}
+			registry.mu.RLock()
+			capture := registry.capture
+			registry.mu.RUnlock()
+			var carried json.RawMessage
+			if capture != nil {
+				carried = capture(ctx)
 			}
 			_, err = dispatcher.Dispatch(ctx, task.Message{
 				Name:    "event:" + name + ":" + entry.listener,
@@ -146,24 +271,61 @@ func (registry *Registry) Emit[T any](ctx context.Context, name string, payload 
 					"event":    name,
 					"listener": entry.listener,
 					"meta":     core.CloneMap(opts.Meta),
+					"context":  carried,
 				},
 			})
 			if err != nil {
-				return err
+				if entry.isolated {
+					logListenerError(ctx, entry, err)
+					continue
+				}
+				return current, err
 			}
 			continue
 		}
-		if err := entry.call(ctx, name, payload, core.CloneMap(opts.Meta)); err != nil {
-			return err
+		if entry.raw {
+			body, err := json.Marshal(current)
+			if err == nil {
+				rawEvent := &RawEvent{Name: name, Payload: body, Meta: core.CloneMap(opts.Meta), Time: core.Now()}
+				err = entry.rawCall(ctx, rawEvent)
+				if err == nil {
+					current, err = applyRawPayloadValue(current, rawEvent.Payload)
+				}
+			}
+			if err != nil {
+				if entry.isolated {
+					logListenerError(ctx, entry, err)
+					continue
+				}
+				return current, err
+			}
+			continue
+		}
+		if err := entry.call(ctx, name, current, core.CloneMap(opts.Meta)); err != nil {
+			if entry.isolated {
+				logListenerError(ctx, entry, err)
+				continue
+			}
+			return current, err
 		}
 	}
-	return nil
+	return current, nil
 }
 
 // DispatchMessage executes one queued event listener message.
 func (registry *Registry) DispatchMessage(ctx context.Context, message task.Message) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	registry.mu.RLock()
+	restore := registry.restore
+	registry.mu.RUnlock()
+	if restore != nil && message.Meta["context"] != nil {
+		data, err := json.Marshal(message.Meta["context"])
+		if err != nil {
+			return err
+		}
+		ctx = restore(ctx, data)
 	}
 	eventName, _ := message.Meta["event"].(string)
 	listenerName, _ := message.Meta["listener"].(string)
@@ -172,12 +334,31 @@ func (registry *Registry) DispatchMessage(ctx context.Context, message task.Mess
 	}
 	entries, _ := registry.entries(eventName)
 	var eventMeta core.Map
-	if value, ok := message.Meta["meta"].(core.Map); ok {
-		eventMeta = core.CloneMap(value)
+	if value := message.Meta["meta"]; value != nil {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &eventMeta); err != nil {
+			return err
+		}
 	}
 	for _, entry := range entries {
 		if entry.listener != listenerName {
 			continue
+		}
+		if entry.raw {
+			err := entry.rawCall(ctx, &RawEvent{
+				Name:    eventName,
+				Payload: append(json.RawMessage(nil), message.Payload...),
+				Meta:    eventMeta,
+				Time:    core.Now(),
+			})
+			if err != nil && entry.isolated {
+				logListenerError(ctx, entry, err)
+				return nil
+			}
+			return err
 		}
 		payload := reflect.New(entry.payloadType).Interface()
 		if len(message.Payload) > 0 {
@@ -185,12 +366,17 @@ func (registry *Registry) DispatchMessage(ctx context.Context, message task.Mess
 				return err
 			}
 		}
-		return entry.call(ctx, eventName, reflect.ValueOf(payload).Elem().Interface(), eventMeta)
+		err := entry.call(ctx, eventName, reflect.ValueOf(payload).Elem().Interface(), eventMeta)
+		if err != nil && entry.isolated {
+			logListenerError(ctx, entry, err)
+			return nil
+		}
+		return err
 	}
 	return fmt.Errorf("event %s listener %s is not registered", eventName, listenerName)
 }
 
-// Freeze validates the registry and marks it read-only.
+// Freeze validates initial registrations. Runtime listeners remain mutable.
 func (registry *Registry) Freeze() error {
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
@@ -198,6 +384,16 @@ func (registry *Registry) Freeze() error {
 		var payload reflect.Type
 		seen := map[string]struct{}{}
 		for _, entry := range entries {
+			if entry.raw {
+				if entry.listener == "" {
+					return fmt.Errorf("event %s listener name is required", name)
+				}
+				if _, ok := seen[entry.listener]; ok {
+					return fmt.Errorf("event %s listener %s already registered", name, entry.listener)
+				}
+				seen[entry.listener] = struct{}{}
+				continue
+			}
 			if payload == nil {
 				payload = entry.payloadType
 			}
@@ -233,6 +429,7 @@ func (registry *Registry) Info() []Info {
 				Priority: entry.priority,
 				Queue:    entry.queue,
 				Async:    entry.queue != "",
+				Isolated: entry.isolated,
 				Source:   "app",
 				Meta:     core.CloneMap(entry.meta),
 			})
@@ -260,10 +457,40 @@ type listenerEntry struct {
 	listener    string
 	priority    int
 	queue       string
+	isolated    bool
+	raw         bool
 	meta        core.Map
 	payloadType reflect.Type
 	payloadName string
 	call        func(context.Context, string, any, core.Map) error
+	rawCall     func(context.Context, *RawEvent) error
+}
+
+func applyRawPayloadValue(current any, payload json.RawMessage) (any, error) {
+	payloadType := reflect.TypeOf(current)
+	if payloadType == nil {
+		var updated any
+		if err := json.Unmarshal(payload, &updated); err != nil {
+			return current, err
+		}
+		return updated, nil
+	}
+	decoded := reflect.New(payloadType)
+	if err := json.Unmarshal(payload, decoded.Interface()); err != nil {
+		return current, err
+	}
+	updated := decoded.Elem().Interface()
+	currentValue := reflect.ValueOf(current)
+	updatedValue := reflect.ValueOf(updated)
+	if currentValue.IsValid() && updatedValue.IsValid() && currentValue.Kind() == reflect.Ptr && updatedValue.Kind() == reflect.Ptr && !currentValue.IsNil() && !updatedValue.IsNil() {
+		currentValue.Elem().Set(updatedValue.Elem())
+		return current, nil
+	}
+	return updated, nil
+}
+
+func logListenerError(ctx context.Context, entry listenerEntry, err error) {
+	runalog.Channel(nil, runalog.DefaultName).ErrorContext(ctx, "event listener failed", "event", entry.event, "listener", entry.listener, "err", err)
 }
 
 func sortListeners(entries []listenerEntry) {
@@ -288,6 +515,15 @@ func Priority(value int) ListenerOption {
 // Queue marks the listener as async and sets the target queue.
 func Queue(name string) ListenerOption {
 	return listenerOptionFunc(func(options *ListenerOptions) { options.Queue = name })
+}
+
+// Isolate controls whether a listener error is logged and skipped.
+func Isolate(enabled ...bool) ListenerOption {
+	value := true
+	if len(enabled) > 0 {
+		value = enabled[0]
+	}
+	return listenerOptionFunc(func(options *ListenerOptions) { options.Isolated = value })
 }
 
 // ListenerName sets listener name.
@@ -323,4 +559,20 @@ func defaultListenerName(payload reflect.Type, index int) string {
 		name = "listener"
 	}
 	return fmt.Sprintf("%s#%d", name, index)
+}
+
+func nextDefaultListenerName(payload reflect.Type, entries []listenerEntry) string {
+	for index := 1; ; index++ {
+		name := defaultListenerName(payload, index)
+		used := false
+		for _, entry := range entries {
+			if entry.listener == name {
+				used = true
+				break
+			}
+		}
+		if !used {
+			return name
+		}
+	}
 }

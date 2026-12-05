@@ -208,6 +208,8 @@ path_style = false
 
 For browser uploads, prefer `SignPut` unless you have already verified SigV4 POST policy support on the target provider. Provider-native callbacks, upload tokens, persistent processing, and image processing parameters are outside the S3 protocol; add a provider-specific driver only when those native-only features are required.
 
+To publish a verified staging object, use `disk.Move(ctx, staging, published, storage.CopyIfMatch(info.ETag))`. The S3 driver passes the ETag as a conditional copy header and refuses a source that changed after verification. Signing and publishing different keys prevents an upload URL from replacing a completed file.
+
 ## Common API
 
 ```go

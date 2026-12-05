@@ -627,6 +627,50 @@ func TestServePrintsSingleStartedHost(t *testing.T) {
 	}
 }
 
+func TestServeRequestRestartInvokesHandlerAfterShutdown(t *testing.T) {
+	ctx := context.Background()
+	var out bytes.Buffer
+	httpHost := newAppHostRecorder("http")
+	httpHost.addr = "127.0.0.1:18081"
+	app := newRuntimeApp(Writer(&out))
+	app.Host(httpHost)
+
+	restarted := make(chan []string, 1)
+	app.OnRestart(func(_ context.Context, args []string) error {
+		restarted <- append([]string(nil), args...)
+		return nil
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- app.Execute(ctx, []string{"serve"})
+	}()
+
+	select {
+	case <-httpHost.started:
+	case <-time.After(time.Second):
+		t.Fatal("http host was not started")
+	}
+	app.RequestRestart()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("serve did not restart")
+	}
+	select {
+	case args := <-restarted:
+		if len(args) != 1 || args[0] != "serve" {
+			t.Fatalf("restart args = %#v", args)
+		}
+	default:
+		t.Fatal("OnRestart handler was not called")
+	}
+}
+
 func TestDisplayHostAddr(t *testing.T) {
 	cases := map[string]string{
 		"[::]:18080":      "*:18080",

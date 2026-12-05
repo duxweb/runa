@@ -64,7 +64,7 @@ crud.New[User, UserQuery](users, userStore).
     Actions(crud.ListAction, crud.ShowAction, crud.CreateAction, crud.EditAction, crud.DeleteAction)
 ```
 
-默认会注册 list、show、create、edit、delete。需要 `store`、batch、import、export、soft delete 时再额外开启。
+默认会注册 list、show、create、edit、delete。`Actions` 会移除未选择的已生成路由，即使 Builder 已创建后再调用也生效；之后再次调用可以重新开放动作。需要 `store`、batch、import、export、soft delete 时再额外开启。
 
 ## 分页、排序、筛选
 

@@ -5,6 +5,22 @@ description: "结构化错误和 HTTP 错误渲染"
 
 Runa 推荐使用结构化错误表达错误码、消息、参数和原始 cause。这样前端、日志、审计和监控都能拿到稳定信息。
 
+## 协商式错误响应
+
+```go
+routes.Error(route.NegotiatedErrorRenderer{Default: "application/json"})
+```
+
+渲染器按 `Accept` 选择 HTML、JSON、XML 或文本，支持质量权重与 `q=0`
+排除规则。`Default` 决定请求头为空或通配时优先使用的格式；不设置时，
+Runa 仍默认返回纯文本。错误格式无法匹配时保留原 HTTP 状态并采用默认格式。
+响应带有 `Vary: Accept`。
+
+成功处理器继续使用明确指定的响应类型。`ctx.JSON` 不会因为 `Accept` 包含
+HTML 而改成网页；需要同时提供多种成功响应时，可调用
+`ctx.Negotiate("text/html", "application/json")` 后分别返回。结果为空表示没有
+可接受的格式。
+
 ## HTTP 错误
 
 简单场景可以直接返回 HTTP 错误：

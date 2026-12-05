@@ -81,6 +81,9 @@ func (exporter *Exporter[Model, Output]) Field(name string) *ExportField[Model, 
 
 func (exporter *Exporter[Model, Output]) runExport[Query any](builder *Builder[Model, Query], c *Context[Model]) error {
 	if exporter.config.queue != nil {
+		if builder.scopeQuery != nil {
+			return unsupportedDataScopeAction("async export")
+		}
 		request := &ExportRequest{
 			RouteID: c.Route().RouteName,
 			Format:  exporter.format(c),
@@ -257,6 +260,9 @@ func (exporter *Exporter[Model, Output]) dispatch(ctx context.Context, routeID s
 
 // Run executes an async export request in a worker.
 func (exporter *Exporter[Model, Output]) Run[Query any](ctx context.Context, builder *Builder[Model, Query], request ExportRequest) (file *ExportFile, err error) {
+	if builder.scopeQuery != nil {
+		return nil, unsupportedDataScopeAction("async export")
+	}
 	if request.Format == "" {
 		request.Format = "csv"
 	}

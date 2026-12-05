@@ -240,6 +240,9 @@ func fileOptionsToOptions(options FileOptions) []FileOption {
 	if options.ContentType != "" {
 		output = append(output, ContentType(options.ContentType))
 	}
+	if options.CopySourceIfMatch != "" {
+		output = append(output, CopyIfMatch(options.CopySourceIfMatch))
+	}
 	for key, value := range options.Meta {
 		output = append(output, FileMeta(key, value))
 	}

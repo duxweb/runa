@@ -23,6 +23,8 @@ type Builder[Model any, Query any] struct {
 	query       []QueryFunc[Model, Query]
 	listQuery   []QueryFunc[Model, Query]
 	oneQuery    []QueryFunc[Model, Query]
+	scopeQuery  QueryFunc[Model, Query]
+	checkWrite  func(*Context[Model], *Model) error
 	validate    actionCallbacks[ValidateFunc[Model]]
 	format      actionCallbacks[FormatFunc[Model]]
 	transform   actionCallbacks[func(*Context[Model], *Model) (any, error)]
@@ -45,6 +47,7 @@ func New[Model any, Query any](res *resource.Resource, store Store[Model, Query]
 		resource: res,
 		store:    store,
 		options: builderOptions{
+			listDataField: "items",
 			key:           "id",
 			pageSize:      20,
 			pageMax:       100,
@@ -63,6 +66,17 @@ func New[Model any, Query any](res *resource.Resource, store Store[Model, Query]
 // Actions controls exposed standard actions.
 func (builder *Builder[Model, Query]) Actions(actions ...Action) *Builder[Model, Query] {
 	builder.actions = append([]Action(nil), actions...)
+	allowed := make(map[Action]struct{}, len(actions))
+	for _, action := range actions {
+		allowed[action] = struct{}{}
+	}
+	for action, item := range builder.routes {
+		if _, keep := allowed[action]; keep {
+			continue
+		}
+		builder.resource.RouteGroup().Registry().Unregister(item)
+		delete(builder.routes, action)
+	}
 	builder.register()
 	return builder
 }
@@ -79,12 +93,23 @@ func (builder *Builder[Model, Query]) Page(size int, max int) *Builder[Model, Qu
 	builder.options.pagination = PageMode
 	builder.options.pageSize = size
 	builder.options.pageMax = max
+	builder.updateRouteSchemas()
 	return builder
 }
 
 // PageFields maps offset pagination query fields.
 func (builder *Builder[Model, Query]) PageFields(fields PageFields) *Builder[Model, Query] {
 	builder.options.pageFields = fields
+	builder.updateRouteSchemas()
+	return builder
+}
+
+// ListDataField sets the paginated list's data field and its OpenAPI schema.
+func (builder *Builder[Model, Query]) ListDataField(name string) *Builder[Model, Query] {
+	if name != "" && name != "meta" && name != "extra" {
+		builder.options.listDataField = name
+		builder.updateRouteSchemas()
+	}
 	return builder
 }
 
@@ -93,25 +118,36 @@ func (builder *Builder[Model, Query]) Scroll(limit int, max int) *Builder[Model,
 	builder.options.pagination = ScrollMode
 	builder.options.scrollLimit = limit
 	builder.options.scrollMax = max
+	builder.updateRouteSchemas()
 	return builder
 }
 
 // ScrollFields maps cursor pagination query fields.
 func (builder *Builder[Model, Query]) ScrollFields(fields ScrollFields) *Builder[Model, Query] {
 	builder.options.scrollFields = fields
+	builder.updateRouteSchemas()
 	return builder
 }
 
 // NoPage disables pagination.
 func (builder *Builder[Model, Query]) NoPage() *Builder[Model, Query] {
 	builder.options.pagination = NoPageMode
+	builder.updateRouteSchemas()
 	return builder
 }
 
 // Tree enables tree list output.
 func (builder *Builder[Model, Query]) Tree(options TreeOptions) *Builder[Model, Query] {
-	builder.options.tree = &options
-	builder.options.pagination = NoPageMode
+	normalized := normalizeTreeOptions(options)
+	builder.options.tree = &normalized
+	if normalized.Paginate {
+		if builder.options.pagination == NoPageMode || builder.options.pagination == "" {
+			builder.options.pagination = PageMode
+		}
+	} else {
+		builder.options.pagination = NoPageMode
+	}
+	builder.updateRouteSchemas()
 	return builder
 }
 
@@ -237,6 +273,9 @@ func (builder *Builder[Model, Query]) Batch(fn BatchFunc[Model]) *Builder[Model,
 
 // SoftDelete enables restore and destroy actions.
 func (builder *Builder[Model, Query]) SoftDelete() *Builder[Model, Query] {
+	if !builder.hasAction(DeleteAction) {
+		builder.actions = append(builder.actions, DeleteAction)
+	}
 	if !builder.hasAction(RestoreAction) {
 		builder.actions = append(builder.actions, RestoreAction)
 	}
@@ -349,11 +388,7 @@ func (builder *Builder[Model, Query]) register() {
 }
 
 func (builder *Builder[Model, Query]) resourceRoute(action Action, item *route.Route) {
-	name := string(action)
-	if builder.resource.NameValue() != "" {
-		name = builder.resource.NameValue() + "." + string(action)
-	}
-	item.Name(name).Meta("resource", builder.resource.NameValue()).Meta("action", string(action))
+	builder.resource.ApplyTo(string(action), item)
 	if summary := builder.resource.SummaryValue(); summary != "" {
 		item.Summary(defaultSummary(summary, action))
 	}
@@ -374,6 +409,17 @@ func (builder *Builder[Model, Query]) updateRouteSchemas() {
 func (builder *Builder[Model, Query]) handle(action Action) route.Handler {
 	return func(ctx *route.Context) error {
 		c := newContext[Model](ctx, action, builder.options)
+		c.dataScoped = builder.scopeQuery != nil
+		if c.HasDataScope() {
+			switch action {
+			case BatchAction, ImportAction:
+				return unsupportedDataScopeAction(string(action))
+			case ExportAction:
+				if builder.exportAsync {
+					return unsupportedDataScopeAction("async export")
+				}
+			}
+		}
 		for _, fn := range builder.init {
 			if err := fn(c); err != nil {
 				return err
@@ -428,12 +474,12 @@ func (builder *Builder[Model, Query]) list(c *Context[Model]) error {
 		return err
 	}
 	if builder.options.tree != nil {
-		return c.JSON(treeItems(items, *builder.options.tree))
+		items = treeItems(items, *builder.options.tree)
 	}
 	if c.Pagination() == NoPageMode {
 		return c.JSON(items)
 	}
-	payload := core.Map{"items": items}
+	payload := core.Map{builder.options.listDataField: items}
 	if meta != nil {
 		payload["meta"] = meta.ListMeta()
 	}
@@ -461,9 +507,15 @@ func (builder *Builder[Model, Query]) create(c *Context[Model]) error {
 		if err := builder.runBefore(c); err != nil {
 			return err
 		}
+		if err := builder.checkDataScopeWrite(c, nil); err != nil {
+			return err
+		}
 		created, err := builder.store.Create(c)
 		if err != nil {
 			return err
+		}
+		if c.HasDataScope() && created == nil {
+			return c.Error(http.StatusInternalServerError, "store did not return the created record")
 		}
 		c.Model = created
 		if err := builder.runAfter(c); err != nil {
@@ -484,6 +536,7 @@ func (builder *Builder[Model, Query]) edit(c *Context[Model]) error {
 		if err != nil {
 			return err
 		}
+		original := builder.snapshotWriteModel(current)
 		c.Model = current
 		if err := builder.validateAndFormat(c); err != nil {
 			return err
@@ -491,8 +544,11 @@ func (builder *Builder[Model, Query]) edit(c *Context[Model]) error {
 		if err := builder.runBefore(c); err != nil {
 			return err
 		}
+		if err := builder.checkDataScopeWrite(c, original); err != nil {
+			return err
+		}
 		updated, err := builder.store.Edit(c, query)
-		if err != nil {
+		if err := scopedWriteResult(c, updated, err); err != nil {
 			return err
 		}
 		c.Model = updated
@@ -514,6 +570,7 @@ func (builder *Builder[Model, Query]) storeAction(c *Context[Model]) error {
 		if err != nil {
 			return err
 		}
+		original := builder.snapshotWriteModel(current)
 		c.Model = current
 		if err := builder.validateAndFormat(c); err != nil {
 			return err
@@ -525,8 +582,11 @@ func (builder *Builder[Model, Query]) storeAction(c *Context[Model]) error {
 		if err := builder.runBefore(c); err != nil {
 			return err
 		}
+		if err := builder.checkDataScopeWrite(c, original); err != nil {
+			return err
+		}
 		updated, err := builder.store.Store(c, query, c.Dirty())
-		if err != nil {
+		if err := scopedWriteResult(c, updated, err); err != nil {
 			return err
 		}
 		c.Model = updated
@@ -598,7 +658,7 @@ func (builder *Builder[Model, Query]) restore(c *Context[Model]) error {
 			return err
 		}
 		restored, err := store.Restore(c, query)
-		if err != nil {
+		if err := scopedWriteResult(c, restored, err); err != nil {
 			return err
 		}
 		c.Model = restored
@@ -696,6 +756,9 @@ func (builder *Builder[Model, Query]) queryFor(c *Context[Model], list bool) (Qu
 		if err != nil {
 			return query, err
 		}
+	}
+	if builder.scopeQuery != nil {
+		return builder.scopeQuery(c, query)
 	}
 	return query, nil
 }
@@ -805,25 +868,25 @@ func joinPath(prefix string, path string) string {
 func defaultSummary(summary string, action Action) string {
 	switch action {
 	case ListAction:
-		return summary + "列表"
+		return "List " + summary
 	case ShowAction:
-		return summary + "详情"
+		return "Show " + summary
 	case CreateAction:
-		return "创建" + summary
+		return "Create " + summary
 	case EditAction:
-		return "编辑" + summary
+		return "Edit " + summary
 	case StoreAction:
-		return "保存" + summary
+		return "Save " + summary
 	case DeleteAction:
-		return "删除" + summary
+		return "Delete " + summary
 	case RestoreAction:
-		return "恢复" + summary
+		return "Restore " + summary
 	case DestroyAction:
-		return "彻底删除" + summary
+		return "Permanently delete " + summary
 	case ImportAction:
-		return "导入" + summary
+		return "Import " + summary
 	case ExportAction:
-		return "导出" + summary
+		return "Export " + summary
 	default:
 		return summary
 	}
