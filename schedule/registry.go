@@ -6,7 +6,6 @@ import "sync"
 type Registry struct {
 	mu      sync.RWMutex
 	entries map[string][]entry
-	frozen  bool
 }
 
 // New creates a registry.

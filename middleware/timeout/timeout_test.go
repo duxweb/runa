@@ -43,7 +43,7 @@ func TestTimeoutReturnsErrorAfterDeadline(t *testing.T) {
 	response := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(response, request)
 
-	if response.Code != http.StatusRequestTimeout {
+	if response.Code != http.StatusGatewayTimeout {
 		t.Fatalf("status = %d", response.Code)
 	}
 	if response.Body.String() != "slow" {
@@ -85,7 +85,7 @@ func TestTimeoutDropsLateWrites(t *testing.T) {
 	registry.Handler().ServeHTTP(response, request)
 	<-done
 
-	if response.Code != http.StatusRequestTimeout {
+	if response.Code != http.StatusGatewayTimeout {
 		t.Fatalf("status = %d", response.Code)
 	}
 	if response.Body.String() != "slow" {

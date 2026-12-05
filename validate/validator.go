@@ -6,10 +6,43 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/duxweb/runa/core"
 )
+
+type compiledRegexEntry struct {
+	expr *regexp.Regexp
+	err  error
+}
+
+var (
+	regexCache     sync.Map // map[string]compiledRegexEntry
+	fieldPathCache sync.Map // map[fieldPathKey][][]int
+)
+
+type fieldPathKey struct {
+	typ  reflect.Type
+	path string
+}
+
+func compileRegexCached(pattern string) (*regexp.Regexp, error) {
+	if cached, ok := regexCache.Load(pattern); ok {
+		entry := cached.(compiledRegexEntry)
+		return entry.expr, entry.err
+	}
+	expr, err := regexp.Compile(pattern)
+	regexCache.Store(pattern, compiledRegexEntry{expr: expr, err: err})
+	return expr, err
+}
+
+func stringify(value any) string {
+	if s, ok := value.(string); ok {
+		return s
+	}
+	return fmt.Sprint(value)
+}
 
 // Validator validates a bound input or an explicit value set.
 type Validator struct {
@@ -107,30 +140,34 @@ func (field *Field) Max(max float64, message string) *Field {
 // MinLen requires a string length to be greater than or equal to min.
 func (field *Field) MinLen(min int, message string) *Field {
 	return field.add("min_len", message, core.Map{"min": min}, func(value any) bool {
-		return utf8.RuneCountInString(fmt.Sprint(value)) >= min
+		return utf8.RuneCountInString(stringify(value)) >= min
 	})
 }
 
 // MaxLen requires a string length to be less than or equal to max.
 func (field *Field) MaxLen(max int, message string) *Field {
 	return field.add("max_len", message, core.Map{"max": max}, func(value any) bool {
-		return utf8.RuneCountInString(fmt.Sprint(value)) <= max
+		return utf8.RuneCountInString(stringify(value)) <= max
 	})
 }
 
 // Email requires a valid email value.
 func (field *Field) Email(message string) *Field {
 	return field.add("email", message, nil, func(value any) bool {
-		address, err := mail.ParseAddress(fmt.Sprint(value))
-		return err == nil && address.Address == fmt.Sprint(value)
+		text := stringify(value)
+		address, err := mail.ParseAddress(text)
+		return err == nil && address.Address == text
 	})
 }
 
 // Regex requires a string value to match pattern.
 func (field *Field) Regex(pattern string, message string) *Field {
-	expr := regexp.MustCompile(pattern)
+	expr, err := compileRegexCached(pattern)
 	return field.add("regex", message, core.Map{"pattern": pattern}, func(value any) bool {
-		return expr.MatchString(fmt.Sprint(value))
+		if err != nil || expr == nil {
+			return false
+		}
+		return expr.MatchString(stringify(value))
 	})
 }
 
@@ -189,11 +226,18 @@ func fieldByPath(target any, path string) (reflect.Value, bool) {
 		}
 		value = value.Elem()
 	}
-	for _, name := range strings.Split(path, ".") {
+	if value.Kind() != reflect.Struct {
+		return reflect.Value{}, false
+	}
+	steps := resolveFieldPathSteps(value.Type(), path)
+	if len(steps) == 0 {
+		return reflect.Value{}, false
+	}
+	for _, index := range steps {
 		if value.Kind() != reflect.Struct {
 			return reflect.Value{}, false
 		}
-		value = value.FieldByName(name)
+		value = value.FieldByIndex(index)
 		if !value.IsValid() {
 			return reflect.Value{}, false
 		}
@@ -205,6 +249,34 @@ func fieldByPath(target any, path string) (reflect.Value, bool) {
 		}
 	}
 	return value, true
+}
+
+func resolveFieldPathSteps(root reflect.Type, path string) [][]int {
+	key := fieldPathKey{typ: root, path: path}
+	if cached, ok := fieldPathCache.Load(key); ok {
+		return cached.([][]int)
+	}
+	parts := strings.Split(path, ".")
+	steps := make([][]int, 0, len(parts))
+	current := root
+	for _, name := range parts {
+		if current.Kind() != reflect.Struct {
+			fieldPathCache.Store(key, [][]int(nil))
+			return nil
+		}
+		field, ok := current.FieldByName(name)
+		if !ok {
+			fieldPathCache.Store(key, [][]int(nil))
+			return nil
+		}
+		steps = append(steps, field.Index)
+		current = field.Type
+		for current.Kind() == reflect.Pointer {
+			current = current.Elem()
+		}
+	}
+	fieldPathCache.Store(key, steps)
+	return steps
 }
 
 func isEmpty(value any) bool {

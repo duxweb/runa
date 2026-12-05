@@ -1,6 +1,7 @@
 package route
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -208,15 +209,14 @@ func (ctx *Context) bindJSONBody(value reflect.Value) error {
 	if err != nil {
 		return validate.Invalid(validate.FieldError{Code: "body", Message: "请求体读取失败"})
 	}
-	ctx.request.Body = io.NopCloser(strings.NewReader(string(body)))
-	if len(strings.TrimSpace(string(body))) == 0 {
+	ctx.request.Body = io.NopCloser(bytes.NewReader(body))
+	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
 	}
 	target := value.Addr().Interface()
 	if err := json.Unmarshal(body, target); err != nil {
 		return validate.Invalid(validate.FieldError{Code: "json", Message: "JSON 格式错误"})
 	}
-	ctx.request.Body = io.NopCloser(strings.NewReader(string(body)))
 	return nil
 }
 
@@ -281,14 +281,14 @@ func (ctx *Context) bindBodyField(field reflect.Value, fieldType reflect.StructF
 	if err != nil {
 		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "body", Message: "请求体读取失败"})
 	}
-	ctx.request.Body = io.NopCloser(strings.NewReader(string(body)))
+	ctx.request.Body = io.NopCloser(bytes.NewReader(body))
 	switch mode {
 	case "json":
 		if field.Type() == reflect.TypeOf(core.JSONRaw{}) {
 			field.Set(reflect.ValueOf(core.JSONRaw(body)))
 			return nil
 		}
-		if len(strings.TrimSpace(string(body))) == 0 {
+		if len(bytes.TrimSpace(body)) == 0 {
 			return nil
 		}
 		if err := json.Unmarshal(body, field.Addr().Interface()); err != nil {

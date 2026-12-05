@@ -181,6 +181,7 @@ func (exporter *Exporter[Model, Output]) table(c *Context[Model], models []*Mode
 	for _, field := range fields {
 		headers = append(headers, field.title)
 	}
+	colIndices, isStruct := resolveExportFieldIndices[Model, Output](fields)
 	rows := make([][]any, 0, len(models))
 	for _, model := range models {
 		output, err := exporter.config.fn(c, model)
@@ -188,16 +189,76 @@ func (exporter *Exporter[Model, Output]) table(c *Context[Model], models []*Mode
 			return ExportTable{}, err
 		}
 		row := make([]any, 0, len(fields))
-		for _, field := range fields {
-			value, err := field.value(c, output)
-			if err != nil {
-				return ExportTable{}, err
+		var structVal reflect.Value
+		structReady := false
+		if isStruct {
+			rv := reflect.ValueOf(output)
+			for rv.Kind() == reflect.Pointer {
+				if rv.IsNil() {
+					rv = reflect.Value{}
+					break
+				}
+				rv = rv.Elem()
 			}
-			row = append(row, value)
+			if rv.IsValid() && rv.Kind() == reflect.Struct {
+				structVal = rv
+				structReady = true
+			}
+		}
+		for i, field := range fields {
+			if field.set != nil {
+				value, err := field.set(c, output)
+				if err != nil {
+					return ExportTable{}, err
+				}
+				row = append(row, value)
+				continue
+			}
+			if isStruct {
+				if !structReady || len(colIndices[i]) == 0 {
+					row = append(row, nil)
+				} else {
+					row = append(row, structVal.FieldByIndex(colIndices[i]).Interface())
+				}
+				continue
+			}
+			row = append(row, fieldValue(output, field.name))
 		}
 		rows = append(rows, row)
 	}
 	return ExportTable{Headers: headers, Rows: rows}, nil
+}
+
+func resolveExportFieldIndices[Model any, Output any](fields []*ExportField[Model, Output]) ([][]int, bool) {
+	valueType := reflect.TypeFor[Output]()
+	for valueType != nil && valueType.Kind() == reflect.Pointer {
+		valueType = valueType.Elem()
+	}
+	if valueType == nil || valueType.Kind() != reflect.Struct {
+		return nil, false
+	}
+	byName := make(map[string][]int, valueType.NumField()*2)
+	for i := 0; i < valueType.NumField(); i++ {
+		f := valueType.Field(i)
+		if f.PkgPath != "" {
+			continue
+		}
+		if _, exists := byName[f.Name]; !exists {
+			byName[f.Name] = f.Index
+		}
+		if jn := jsonName(f); jn != "" {
+			if _, exists := byName[jn]; !exists {
+				byName[jn] = f.Index
+			}
+		}
+	}
+	indices := make([][]int, len(fields))
+	for i, field := range fields {
+		if field.set == nil {
+			indices[i] = byName[field.name]
+		}
+	}
+	return indices, true
 }
 
 func SafeExportValue(value any) any {

@@ -198,9 +198,7 @@ func (registry *Registry) DispatchMessage(ctx context.Context, message Message) 
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
+			timer.Stop()
 			return "", ctx.Err()
 		}
 	}

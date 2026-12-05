@@ -26,17 +26,15 @@ func (registry *Registry) AddRoutes(items ...*Route) error {
 		index[key] = len(next)
 		next = append(next, item)
 	}
-	oldIndex := registry.index
-	registry.routes, registry.index = next, index
 	registry.mu.Unlock()
-	handler, err := buildRuntime(registry)
-	registry.mu.Lock()
-	defer registry.mu.Unlock()
+	handler, err := buildRuntimeFor(registry, next)
 	if err != nil {
-		registry.routes, registry.index = original, oldIndex
 		return err
 	}
-	registry.runtime = handler
+	registry.mu.Lock()
+	registry.routes, registry.index = next, index
+	registry.runtime.Store(&handler)
+	registry.mu.Unlock()
 	return nil
 }
 
@@ -59,5 +57,6 @@ func (registry *Registry) RemoveRoutes(items ...*Route) {
 		index[item.Method+" "+item.Path] = len(next)
 		next = append(next, item)
 	}
-	registry.routes, registry.index, registry.runtime = next, index, nil
+	registry.routes, registry.index = next, index
+	registry.runtime.Store(nil)
 }

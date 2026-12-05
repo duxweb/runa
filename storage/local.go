@@ -213,6 +213,9 @@ func (driver *localDriver) Copy(ctx context.Context, from string, to string, opt
 		return err
 	}
 	defer reader.Close()
+	if err := checkCopyIfMatch(info.ETag, options.CopySourceIfMatch); err != nil {
+		return err
+	}
 	options = fileOptionsWithContentType(options, info.ContentType)
 	return driver.Put(ctx, to, reader, options)
 }
@@ -229,6 +232,21 @@ func (driver *localDriver) Move(ctx context.Context, from string, to string, opt
 	toPath, err := driver.fullPath(to)
 	if err != nil {
 		return err
+	}
+	if options.CopySourceIfMatch != "" {
+		info, err := driver.Info(ctx, from)
+		if err != nil {
+			return err
+		}
+		if err := checkCopyIfMatch(info.ETag, options.CopySourceIfMatch); err != nil {
+			return err
+		}
+	}
+	if fromPath == toPath {
+		if _, err := os.Stat(fromPath); err != nil {
+			return err
+		}
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(toPath), 0o755); err != nil {
 		return err
@@ -409,6 +427,7 @@ func (driver *localDriver) fileInfo(path string, info os.FileInfo) FileInfo {
 		Path:         cleaned,
 		Size:         info.Size(),
 		ContentType:  contentType(cleaned),
+		ETag:         fmt.Sprintf("%x-%x", info.Size(), info.ModTime().UnixNano()),
 		LastModified: info.ModTime(),
 		Meta:         make(core.Map),
 	}

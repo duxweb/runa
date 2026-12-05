@@ -4,29 +4,32 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sync"
+	"sync/atomic"
 
 	"github.com/duxweb/runa/config"
 )
 
 // Registry stores routes and builds router runtimes.
 type Registry struct {
-	updateMu   sync.Mutex
-	mu         sync.Mutex
-	routes     []*Route
-	index      map[string]int
-	domains    map[string]*Group
-	groups     map[string]*Group
-	root       *Group
-	mounts     []routeMount
-	errorsList []error
-	runtime    http.Handler
-	errors     ErrorPipeline
-	envelope   Envelope
-	lang       Lang
-	translator Translator
-	config     *config.Store
-	services   map[string]any
+	updateMu       sync.Mutex
+	mu             sync.Mutex
+	routes         []*Route
+	index          map[string]int
+	domains        map[string]*Group
+	groups         map[string]*Group
+	root           *Group
+	mounts         []routeMount
+	errorsList     []error
+	runtime        atomic.Pointer[http.Handler]
+	errors         ErrorPipeline
+	envelope       Envelope
+	lang           Lang
+	translator     Translator
+	config         *config.Store
+	services       map[string]any
+	servicesByType map[reflect.Type]any
 }
 
 // New creates a registry.
@@ -70,7 +73,9 @@ func (registry *Registry) RegisterDomain(name string, group *Group) error {
 func (registry *Registry) Domain(name string, prefix string, fn ...func(*Group)) *Group {
 	domain := registry.root.Group(prefix).Name(name)
 	if err := registry.RegisterDomain(name, domain); err != nil {
+		registry.mu.Lock()
 		registry.errorsList = append(registry.errorsList, err)
+		registry.mu.Unlock()
 	}
 	for _, callback := range fn {
 		if callback != nil {
@@ -129,7 +134,9 @@ func (registry *Registry) MountDomain(name string, fn func(*Group)) {
 		fn(domain)
 		return
 	}
+	registry.mu.Lock()
 	registry.mounts = append(registry.mounts, routeMount{kind: "domain", name: name, register: fn})
+	registry.mu.Unlock()
 }
 
 // MountGroup mounts routes into a named route group, resolving missing groups later.
@@ -141,32 +148,47 @@ func (registry *Registry) MountGroup(name string, fn func(*Group)) {
 		fn(group)
 		return
 	}
+	registry.mu.Lock()
 	registry.mounts = append(registry.mounts, routeMount{kind: "group", name: name, register: fn})
+	registry.mu.Unlock()
 }
 
 // ResolveMounts resolves deferred mounts.
 func (registry *Registry) ResolveMounts() error {
-	for _, mount := range registry.mounts {
+	registry.mu.Lock()
+	mounts := registry.mounts
+	registry.mounts = nil
+	registry.mu.Unlock()
+	for i, mount := range mounts {
 		var group *Group
 		if mount.kind == "domain" {
 			group = registry.GetDomain(mount.name)
 			if group == nil {
+				registry.mu.Lock()
+				registry.mounts = append(mounts[i:], registry.mounts...)
+				registry.mu.Unlock()
 				return fmt.Errorf("route domain %s is not registered", mount.name)
 			}
 		} else {
 			group = registry.GetGroup(mount.name)
 			if group == nil {
+				registry.mu.Lock()
+				registry.mounts = append(mounts[i:], registry.mounts...)
+				registry.mu.Unlock()
 				return fmt.Errorf("route group %s is not registered", mount.name)
 			}
 		}
 		mount.register(group)
 	}
-	registry.mounts = nil
 	return nil
 }
 
 // PendingError returns route registration errors.
-func (registry *Registry) PendingError() error { return errors.Join(registry.errorsList...) }
+func (registry *Registry) PendingError() error {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	return errors.Join(registry.errorsList...)
+}
 
 type routeMount struct {
 	kind     string
@@ -201,17 +223,21 @@ func (registry *Registry) Any(path string, handler Handler) *Route {
 
 // OnError sets the app-level error handler.
 func (registry *Registry) OnError(handler ErrorHandler) {
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
 	registry.mu.Lock()
 	registry.errors.OnError = handler
-	registry.runtime = nil
+	registry.runtime.Store(nil)
 	registry.mu.Unlock()
 }
 
 // Error sets the app-level error renderer.
 func (registry *Registry) Error(renderer ErrorRenderer) {
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
 	registry.mu.Lock()
 	registry.errors.Renderer = renderer
-	registry.runtime = nil
+	registry.runtime.Store(nil)
 	registry.mu.Unlock()
 }
 
@@ -224,9 +250,11 @@ func (registry *Registry) ErrorPipeline() ErrorPipeline {
 
 // Envelope sets the app-level response envelope.
 func (registry *Registry) Envelope(envelope Envelope) {
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
 	registry.mu.Lock()
 	registry.envelope = envelope
-	registry.runtime = nil
+	registry.runtime.Store(nil)
 	registry.mu.Unlock()
 }
 
@@ -239,12 +267,14 @@ func (registry *Registry) EnvelopeDef() Envelope {
 
 // Lang configures request language resolution.
 func (registry *Registry) Lang(config Lang) {
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
 	registry.mu.Lock()
 	registry.lang = Lang{
 		Default: config.Default,
 		Sources: append([]LangSource(nil), config.Sources...),
 	}
-	registry.runtime = nil
+	registry.runtime.Store(nil)
 	registry.mu.Unlock()
 }
 
@@ -260,9 +290,11 @@ func (registry *Registry) LangConfig() Lang {
 
 // Translator sets the app-level translator.
 func (registry *Registry) Translator(translator Translator) {
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
 	registry.mu.Lock()
 	registry.translator = translator
-	registry.runtime = nil
+	registry.runtime.Store(nil)
 	registry.mu.Unlock()
 }
 
@@ -275,9 +307,11 @@ func (registry *Registry) TranslatorDef() Translator {
 
 // Config sets the app config store.
 func (registry *Registry) Config(store *config.Store) {
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
 	registry.mu.Lock()
 	registry.config = store
-	registry.runtime = nil
+	registry.runtime.Store(nil)
 	registry.mu.Unlock()
 }
 
@@ -293,17 +327,23 @@ func (registry *Registry) Service(service any, name ...string) {
 	if registry == nil || service == nil {
 		return
 	}
+	registry.updateMu.Lock()
+	defer registry.updateMu.Unlock()
 	registry.mu.Lock()
 	if registry.services == nil {
 		registry.services = make(map[string]any)
 	}
+	if registry.servicesByType == nil {
+		registry.servicesByType = make(map[reflect.Type]any)
+	}
 	registry.services[typeKey(service)] = service
+	registry.servicesByType[reflect.TypeOf(service)] = service
 	for _, item := range name {
 		if item != "" {
 			registry.services[item] = service
 		}
 	}
-	registry.runtime = nil
+	registry.runtime.Store(nil)
 	registry.mu.Unlock()
 }
 
@@ -313,6 +353,19 @@ func (registry *Registry) Services() map[string]any {
 	defer registry.mu.Unlock()
 	items := make(map[string]any, len(registry.services))
 	for key, value := range registry.services {
+		items[key] = value
+	}
+	return items
+}
+
+func (registry *Registry) servicesByTypeSnapshot() map[reflect.Type]any {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	if len(registry.servicesByType) == 0 {
+		return nil
+	}
+	items := make(map[reflect.Type]any, len(registry.servicesByType))
+	for key, value := range registry.servicesByType {
 		items[key] = value
 	}
 	return items
@@ -328,12 +381,12 @@ func (registry *Registry) Register(route *Route) *Route {
 	key := route.Method + " " + route.Path
 	if index, ok := registry.index[key]; ok {
 		registry.routes[index] = route
-		registry.runtime = nil
+		registry.runtime.Store(nil)
 		return route
 	}
 	registry.index[key] = len(registry.routes)
 	registry.routes = append(registry.routes, route)
-	registry.runtime = nil
+	registry.runtime.Store(nil)
 	return route
 }
 
@@ -357,7 +410,7 @@ func (registry *Registry) Unregister(item *Route) bool {
 	for index, route := range registry.routes {
 		registry.index[route.Method+" "+route.Path] = index
 	}
-	registry.runtime = nil
+	registry.runtime.Store(nil)
 	return true
 }
 
@@ -370,24 +423,21 @@ func (registry *Registry) Routes() []*Route {
 
 // Build builds the router handler.
 func (registry *Registry) Build() (http.Handler, error) {
+	if cached := registry.runtime.Load(); cached != nil {
+		return *cached, nil
+	}
 	registry.updateMu.Lock()
 	defer registry.updateMu.Unlock()
-	registry.mu.Lock()
-	if registry.runtime != nil {
-		runtime := registry.runtime
-		registry.mu.Unlock()
-		return runtime, nil
+	if cached := registry.runtime.Load(); cached != nil {
+		return *cached, nil
 	}
-	registry.mu.Unlock()
 
 	runtime, err := buildRuntime(registry)
 	if err != nil {
 		return nil, err
 	}
 
-	registry.mu.Lock()
-	registry.runtime = runtime
-	registry.mu.Unlock()
+	registry.runtime.Store(&runtime)
 	return runtime, nil
 }
 

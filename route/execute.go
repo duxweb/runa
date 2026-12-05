@@ -1,10 +1,10 @@
 package route
 
-// run executes route middleware and handler.
-func (route *Route) run(ctx *Context) error {
+// compile composes route middleware and handler once.
+func (route *Route) compile() Handler {
 	handler := route.Handler
 	if handler == nil {
-		return nil
+		return func(*Context) error { return nil }
 	}
 	for i := len(route.Middlewares) - 1; i >= 0; i-- {
 		middleware := route.Middlewares[i]
@@ -12,5 +12,10 @@ func (route *Route) run(ctx *Context) error {
 			handler = middleware(handler)
 		}
 	}
-	return handler(ctx)
+	return handler
+}
+
+// run executes route middleware and handler.
+func (route *Route) run(ctx *Context) error {
+	return route.compile()(ctx)
 }

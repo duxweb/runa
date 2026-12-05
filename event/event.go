@@ -123,10 +123,15 @@ func (registry *Registry) On[T any](name string, listener Listener[T], options .
 	}
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
+	existing := registry.listeners[name]
 	if entry.listener == "" {
-		entry.listener = nextDefaultListenerName(payloadType, registry.listeners[name])
+		entry.listener = nextDefaultListenerName(payloadType, existing)
 	}
-	registry.listeners[name] = append(registry.listeners[name], entry)
+	next := make([]listenerEntry, len(existing)+1)
+	copy(next, existing)
+	next[len(existing)] = entry
+	sortListeners(next)
+	registry.listeners[name] = next
 }
 
 // OnRaw registers a listener that receives and may modify an event's JSON
@@ -156,10 +161,15 @@ func (registry *Registry) OnRaw(name string, listener RawListener, options ...Li
 	}
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
+	existing := registry.listeners[name]
 	if entry.listener == "" {
-		entry.listener = nextDefaultListenerName(reflect.TypeOf(json.RawMessage{}), registry.listeners[name])
+		entry.listener = nextDefaultListenerName(reflect.TypeOf(json.RawMessage{}), existing)
 	}
-	registry.listeners[name] = append(registry.listeners[name], entry)
+	next := make([]listenerEntry, len(existing)+1)
+	copy(next, existing)
+	next[len(existing)] = entry
+	sortListeners(next)
+	registry.listeners[name] = next
 }
 
 // Off removes listeners matching an event and listener name. It remains
@@ -171,24 +181,26 @@ func (registry *Registry) Off(name, listener string) bool {
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	entries := registry.listeners[name]
-	kept := 0
+	removed := false
 	for _, entry := range entries {
 		if entry.listener == listener {
-			continue
+			removed = true
+			break
 		}
-		entries[kept] = entry
-		kept++
 	}
-	if kept == len(entries) {
+	if !removed {
 		return false
 	}
-	for index := kept; index < len(entries); index++ {
-		entries[index] = listenerEntry{}
+	next := make([]listenerEntry, 0, len(entries)-1)
+	for _, entry := range entries {
+		if entry.listener != listener {
+			next = append(next, entry)
+		}
 	}
-	if kept == 0 {
+	if len(next) == 0 {
 		delete(registry.listeners, name)
 	} else {
-		registry.listeners[name] = entries[:kept]
+		registry.listeners[name] = next
 	}
 	return true
 }
@@ -236,7 +248,7 @@ func (registry *Registry) emit(ctx context.Context, name string, payload any, pa
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	opts := EmitOptions{Meta: make(core.Map)}
+	var opts EmitOptions
 	for _, option := range options {
 		if option != nil {
 			option.ApplyEventEmit(&opts)
@@ -244,6 +256,7 @@ func (registry *Registry) emit(ctx context.Context, name string, payload any, pa
 	}
 	entries, dispatcher := registry.entries(name)
 	current := payload
+	hasMeta := len(opts.Meta) > 0
 	for _, entry := range entries {
 		if !entry.raw && entry.payloadType != payloadType {
 			return current, fmt.Errorf("event %s payload type mismatch: got %s want %s", name, core.TypeName(payloadType), entry.payloadName)
@@ -263,6 +276,10 @@ func (registry *Registry) emit(ctx context.Context, name string, payload any, pa
 			if capture != nil {
 				carried = capture(ctx)
 			}
+			var metaCopy core.Map
+			if hasMeta {
+				metaCopy = core.CloneMap(opts.Meta)
+			}
 			_, err = dispatcher.Dispatch(ctx, task.Message{
 				Name:    "event:" + name + ":" + entry.listener,
 				Payload: body,
@@ -270,7 +287,7 @@ func (registry *Registry) emit(ctx context.Context, name string, payload any, pa
 				Meta: core.Map{
 					"event":    name,
 					"listener": entry.listener,
-					"meta":     core.CloneMap(opts.Meta),
+					"meta":     metaCopy,
 					"context":  carried,
 				},
 			})
@@ -286,7 +303,11 @@ func (registry *Registry) emit(ctx context.Context, name string, payload any, pa
 		if entry.raw {
 			body, err := json.Marshal(current)
 			if err == nil {
-				rawEvent := &RawEvent{Name: name, Payload: body, Meta: core.CloneMap(opts.Meta), Time: core.Now()}
+				var metaCopy core.Map
+				if hasMeta {
+					metaCopy = core.CloneMap(opts.Meta)
+				}
+				rawEvent := &RawEvent{Name: name, Payload: body, Meta: metaCopy, Time: core.Now()}
 				err = entry.rawCall(ctx, rawEvent)
 				if err == nil {
 					current, err = applyRawPayloadValue(current, rawEvent.Payload)
@@ -301,7 +322,11 @@ func (registry *Registry) emit(ctx context.Context, name string, payload any, pa
 			}
 			continue
 		}
-		if err := entry.call(ctx, name, current, core.CloneMap(opts.Meta)); err != nil {
+		var metaCopy core.Map
+		if hasMeta {
+			metaCopy = core.CloneMap(opts.Meta)
+		}
+		if err := entry.call(ctx, name, current, metaCopy); err != nil {
 			if entry.isolated {
 				logListenerError(ctx, entry, err)
 				continue
@@ -408,10 +433,7 @@ func (registry *Registry) Freeze() error {
 			}
 			seen[entry.listener] = struct{}{}
 		}
-		sortListeners(entries)
-		registry.listeners[name] = entries
 	}
-	registry.frozen = true
 	return nil
 }
 
@@ -446,10 +468,10 @@ func (registry *Registry) Info() []Info {
 
 func (registry *Registry) entries(name string) ([]listenerEntry, AsyncDispatcher) {
 	registry.mu.RLock()
-	defer registry.mu.RUnlock()
-	entries := append([]listenerEntry(nil), registry.listeners[name]...)
-	sortListeners(entries)
-	return entries, registry.dispatcher
+	entries := registry.listeners[name]
+	dispatcher := registry.dispatcher
+	registry.mu.RUnlock()
+	return entries, dispatcher
 }
 
 type listenerEntry struct {

@@ -11,7 +11,6 @@ type Registry struct {
 	mu         sync.RWMutex
 	listeners  map[string][]listenerEntry
 	dispatcher AsyncDispatcher
-	frozen     bool
 	capture    func(context.Context) json.RawMessage
 	restore    func(context.Context, json.RawMessage) context.Context
 }

@@ -163,11 +163,19 @@ func (driver *driver) Delete(ctx context.Context, paths ...string) error {
 			}
 			continue
 		}
-		if _, err := driver.client.DeleteObjects(ctx, &awss3.DeleteObjectsInput{
+		out, err := driver.client.DeleteObjects(ctx, &awss3.DeleteObjectsInput{
 			Bucket: aws.String(driver.options.bucket),
 			Delete: &types.Delete{Objects: batch, Quiet: aws.Bool(true)},
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if out != nil && len(out.Errors) > 0 {
+			errs := make([]error, 0, len(out.Errors))
+			for _, item := range out.Errors {
+				errs = append(errs, fmt.Errorf("s3 delete %s: %s (%s)", aws.ToString(item.Key), aws.ToString(item.Message), aws.ToString(item.Code)))
+			}
+			return errors.Join(errs...)
 		}
 	}
 	return nil
@@ -266,7 +274,11 @@ func (driver *driver) Copy(ctx context.Context, from string, to string, options 
 		CopySource: aws.String(copySource(driver.options.bucket, fromKey)),
 	}
 	if options.CopySourceIfMatch != "" {
-		input.CopySourceIfMatch = aws.String(options.CopySourceIfMatch)
+		etag := strings.TrimSpace(options.CopySourceIfMatch)
+		if !strings.HasPrefix(etag, `"`) && !strings.HasSuffix(etag, `"`) {
+			etag = `"` + etag + `"`
+		}
+		input.CopySourceIfMatch = aws.String(etag)
 	}
 	if options.ContentType != "" {
 		input.ContentType = aws.String(options.ContentType)
@@ -281,10 +293,25 @@ func (driver *driver) Copy(ctx context.Context, from string, to string, options 
 }
 
 func (driver *driver) Move(ctx context.Context, from string, to string, options storage.FileOptions) error {
-	if err := driver.Copy(ctx, from, to, options); err != nil {
+	fromKey, err := cleanPath(from)
+	if err != nil {
 		return err
 	}
-	return driver.Delete(ctx, from)
+	toKey, err := cleanPath(to)
+	if err != nil {
+		return err
+	}
+	if fromKey == toKey {
+		if options.CopySourceIfMatch == "" && options.ContentType == "" && len(options.Meta) == 0 {
+			_, err := driver.Info(ctx, fromKey)
+			return err
+		}
+		return driver.Copy(ctx, fromKey, toKey, options)
+	}
+	if err := driver.Copy(ctx, fromKey, toKey, options); err != nil {
+		return err
+	}
+	return driver.Delete(ctx, fromKey)
 }
 
 func (driver *driver) URL(ctx context.Context, path string, options storage.URLOptions) (string, error) {
@@ -395,41 +422,19 @@ func (driver *driver) ready() error {
 }
 
 func cleanPath(value string) (string, error) {
-	value = strings.Trim(strings.ReplaceAll(strings.TrimSpace(value), "\\", "/"), "/")
-	if value == "" || value == "." || value == ".." || strings.HasPrefix(value, "../") || strings.Contains(value, "/../") {
-		return "", fmt.Errorf("storage path is invalid: %s", value)
-	}
-	return value, nil
+	return storage.CleanPath(value)
 }
 
 func cleanPrefix(value string) string {
-	value = strings.Trim(strings.ReplaceAll(strings.TrimSpace(value), "\\", "/"), "/")
-	if value == "" || value == "." {
+	cleaned := storage.CleanPrefix(value)
+	if cleaned == "" {
 		return ""
 	}
-	if strings.HasPrefix(value, "../") || strings.Contains(value, "/../") || value == ".." {
-		return ""
-	}
-	return strings.TrimSuffix(value, "/") + "/"
+	return cleaned + "/"
 }
 
 func joinURL(domain string, parts ...string) string {
-	domain = strings.TrimRight(strings.TrimSpace(domain), "/")
-	clean := make([]string, 0, len(parts))
-	for _, part := range parts {
-		part = strings.Trim(strings.ReplaceAll(part, "\\", "/"), "/")
-		if part != "" {
-			clean = append(clean, part)
-		}
-	}
-	path := strings.Join(clean, "/")
-	if domain == "" {
-		return "/" + path
-	}
-	if path == "" {
-		return domain
-	}
-	return domain + "/" + path
+	return storage.JoinURL(domain, parts...)
 }
 
 func contentType(name string) string {

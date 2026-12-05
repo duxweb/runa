@@ -2,6 +2,7 @@ package timeout
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -29,9 +30,10 @@ func New(configs ...Config) route.Middleware {
 			if isUpgrade(ctx.Request()) {
 				return next(ctx)
 			}
-			requestCtx, cancel := context.WithTimeout(ctx.Request().Context(), config.Timeout)
+			originalRequest := ctx.Request()
+			requestCtx, cancel := context.WithTimeout(originalRequest.Context(), config.Timeout)
 			defer cancel()
-			request := ctx.Request().WithContext(requestCtx)
+			request := originalRequest.WithContext(requestCtx)
 			ctx.SetRequest(request)
 
 			original := ctx.Response()
@@ -49,6 +51,7 @@ func New(configs ...Config) route.Middleware {
 
 			select {
 			case err := <-done:
+				ctx.SetRequest(originalRequest)
 				ctx.SetResponse(original)
 				if err != nil && !buffer.Written() {
 					return err
@@ -58,8 +61,12 @@ func New(configs ...Config) route.Middleware {
 				}
 				return err
 			case <-requestCtx.Done():
-				buffer.Timeout(config.Message)
-				return nil
+				if errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
+					buffer.Timeout(config.Message)
+					return nil
+				}
+				buffer.Close()
+				return requestCtx.Err()
 			}
 		}
 	}
@@ -109,6 +116,11 @@ func newTimeoutWriter(writer http.ResponseWriter) *timeoutWriter {
 }
 
 func (writer *timeoutWriter) Header() http.Header {
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if writer.closed || writer.written {
+		return make(http.Header)
+	}
 	return writer.header
 }
 
@@ -171,7 +183,7 @@ func (writer *timeoutWriter) Timeout(message string) {
 		return
 	}
 	writer.writer.Header().Set("Content-Type", core.MIMETextPlain)
-	writer.writer.WriteHeader(http.StatusRequestTimeout)
+	writer.writer.WriteHeader(http.StatusGatewayTimeout)
 	_, _ = writer.writer.Write([]byte(message))
 	writer.written = true
 }

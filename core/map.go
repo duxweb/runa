@@ -28,6 +28,8 @@ func CloneStringMap(input map[string]any) map[string]any {
 
 func cloneAny(value any) any {
 	switch typed := value.(type) {
+	case nil, string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return typed
 	case Map:
 		return CloneMap(typed)
 	case map[string]any:

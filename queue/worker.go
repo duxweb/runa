@@ -56,18 +56,21 @@ func (unit *Unit) Start(ctx context.Context) error {
 		return nil
 	}
 	unit.status = host.Starting
-	unit.done = make(chan struct{})
-	runCtx, cancel := context.WithCancel(ctx)
-	unit.cancel = cancel
 	unit.mu.Unlock()
 
 	if _, err := unit.registry.worker(unit.name); err != nil {
 		unit.setStatus(host.Failed)
-		cancel()
 		return err
 	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	unit.mu.Lock()
+	unit.done = make(chan struct{})
+	unit.cancel = cancel
+	unit.status = host.Running
+	unit.mu.Unlock()
+
 	go unit.loop(runCtx)
-	unit.setStatus(host.Running)
 	return nil
 }
 
@@ -137,18 +140,27 @@ func (unit *Unit) loop(ctx context.Context) {
 		}
 	}()
 
+	var bgWait sync.WaitGroup
+	defer bgWait.Wait()
+
 	heartbeatDone := make(chan struct{})
-	go unit.heartbeat(ctx, stateDrivers, instance.ID, heartbeatDone)
-	defer func() {
-		close(heartbeatDone)
+	bgWait.Add(1)
+	go func() {
+		defer bgWait.Done()
+		unit.heartbeat(ctx, stateDrivers, instance.ID, heartbeatDone)
 	}()
+	defer close(heartbeatDone)
 
 	sem := make(chan struct{}, worker.options.Concurrency)
 	var wait sync.WaitGroup
 	defer wait.Wait()
 	queueNames := unit.registry.workerQueueNames(worker.name)
 	sweepDone := make(chan struct{})
-	go unit.sweep(ctx, queueNames, sweepDone)
+	bgWait.Add(1)
+	go func() {
+		defer bgWait.Done()
+		unit.sweep(ctx, queueNames, sweepDone)
+	}()
 	defer close(sweepDone)
 
 	for {
@@ -190,9 +202,7 @@ func (unit *Unit) loop(ctx context.Context) {
 			select {
 			case <-timer.C:
 			case <-ctx.Done():
-				if !timer.Stop() {
-					<-timer.C
-				}
+				timer.Stop()
 				return
 			}
 		}

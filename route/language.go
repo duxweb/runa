@@ -74,8 +74,8 @@ func (ctx *Context) T(message string, params ...core.Map) string {
 }
 
 func (ctx *Context) setLangRuntime(config Lang, translator Translator) {
-	ctx.defaultLang = strings.TrimSpace(config.Default)
-	ctx.langSources = append([]LangSource(nil), config.Sources...)
+	ctx.defaultLang = config.Default
+	ctx.langSources = config.Sources
 	ctx.translator = translator
 }
 

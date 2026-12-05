@@ -117,6 +117,9 @@ func JWTAuth(secret []byte, sources ...TokenSource) Authenticator {
 
 // JWTSign signs HS256 JWT claims.
 func JWTSign(secret []byte, claims core.Map) (string, error) {
+	if len(secret) == 0 {
+		return "", fmt.Errorf("jwt secret is required")
+	}
 	header, err := json.Marshal(core.Map{"alg": "HS256", "typ": "JWT"})
 	if err != nil {
 		return "", err
@@ -145,6 +148,9 @@ func (auth jwtAuth) Authenticate(ctx any) (*Info, error) {
 }
 
 func parseJWT(token string, secret []byte) (core.Map, error) {
+	if len(secret) == 0 {
+		return nil, fmt.Errorf("jwt secret is required")
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, fmt.Errorf("invalid jwt")
@@ -176,11 +182,23 @@ func parseJWT(token string, secret []byte) (core.Map, error) {
 		return nil, err
 	}
 	now := core.Now().Unix()
-	if exp, ok := numericClaim(claims["exp"]); ok && now >= exp {
-		return nil, fmt.Errorf("jwt is expired")
+	if rawExp, exists := claims["exp"]; exists {
+		exp, ok := numericClaim(rawExp)
+		if !ok {
+			return nil, fmt.Errorf("invalid jwt exp claim")
+		}
+		if now >= exp {
+			return nil, fmt.Errorf("jwt is expired")
+		}
 	}
-	if nbf, ok := numericClaim(claims["nbf"]); ok && now < nbf {
-		return nil, fmt.Errorf("jwt is not valid yet")
+	if rawNbf, exists := claims["nbf"]; exists {
+		nbf, ok := numericClaim(rawNbf)
+		if !ok {
+			return nil, fmt.Errorf("invalid jwt nbf claim")
+		}
+		if now < nbf {
+			return nil, fmt.Errorf("jwt is not valid yet")
+		}
 	}
 	return claims, nil
 }

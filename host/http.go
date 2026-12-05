@@ -82,7 +82,11 @@ func NewHTTP(config HTTPConfig) *HTTPServer {
 func (server *HTTPServer) Name() string { return server.name }
 
 // Addr returns the listening address.
-func (server *HTTPServer) Addr() string { return server.addr }
+func (server *HTTPServer) Addr() string {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return server.addr
+}
 
 // Start starts the HTTP server.
 func (server *HTTPServer) Start(ctx context.Context) error {
@@ -123,14 +127,17 @@ func (server *HTTPServer) Start(ctx context.Context) error {
 		defer close(done)
 		err := httpServer.Serve(listener)
 		server.mu.Lock()
-		defer server.mu.Unlock()
+		w := server.watch
+		server.watch = nil
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			server.status = Failed
 			server.err = err
-			return
-		}
-		if server.status != Stopped {
+		} else if server.status != Stopped {
 			server.status = Stopped
+		}
+		server.mu.Unlock()
+		if w != nil {
+			close(w)
 		}
 	}()
 

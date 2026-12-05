@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -154,27 +155,50 @@ func (disk *disk) Copy(ctx context.Context, from string, to string, options ...F
 		return err
 	}
 	defer reader.Close()
+	if err := checkCopyIfMatch(info.ETag, fileOptions.CopySourceIfMatch); err != nil {
+		return err
+	}
 	fileOptions = fileOptionsWithContentType(fileOptions, info.ContentType)
 	return disk.Put(ctx, to, reader, fileOptionsToOptions(fileOptions)...)
 }
 
 func (disk *disk) Move(ctx context.Context, from string, to string, options ...FileOption) error {
 	ctx = core.NormalizeContext(ctx)
+	fullFrom, err := joinPath(disk.options.Prefix, from)
+	if err != nil {
+		return err
+	}
+	fullTo, err := joinPath(disk.options.Prefix, to)
+	if err != nil {
+		return err
+	}
+	fileOptions := applyFileOptions(options...)
+	if fullFrom == fullTo {
+		info, err := disk.Info(ctx, from)
+		if err != nil {
+			return err
+		}
+		return checkCopyIfMatch(info.ETag, fileOptions.CopySourceIfMatch)
+	}
 	if moveDriver, ok := disk.driver.(MoveDriver); ok {
-		fullFrom, err := joinPath(disk.options.Prefix, from)
-		if err != nil {
-			return err
-		}
-		fullTo, err := joinPath(disk.options.Prefix, to)
-		if err != nil {
-			return err
-		}
-		return moveDriver.Move(ctx, fullFrom, fullTo, applyFileOptions(options...))
+		return moveDriver.Move(ctx, fullFrom, fullTo, fileOptions)
 	}
 	if err := disk.Copy(ctx, from, to, options...); err != nil {
 		return err
 	}
 	return disk.Delete(ctx, from)
+}
+
+func checkCopyIfMatch(actualETag string, expectedETag string) error {
+	expected := strings.Trim(strings.TrimSpace(expectedETag), `"`)
+	if expected == "" {
+		return nil
+	}
+	actual := strings.Trim(strings.TrimSpace(actualETag), `"`)
+	if actual == "" || actual != expected {
+		return fmt.Errorf("storage copy precondition failed: source etag mismatch")
+	}
+	return nil
 }
 
 func (disk *disk) URL(ctx context.Context, path string) (string, error) {

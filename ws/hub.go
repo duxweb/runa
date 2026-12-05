@@ -120,11 +120,28 @@ func (hub *Hub) On(event string, handler Handler) *Hub {
 	return hub
 }
 
+func (hub *Hub) getConfig() Config {
+	hub.mu.RLock()
+	cfg := hub.config
+	hub.mu.RUnlock()
+	return cfg
+}
+
 // OnSubscribe registers subscription hook.
-func (hub *Hub) OnSubscribe(fn SubscribeHook) *Hub { hub.onSubscribe = fn; return hub }
+func (hub *Hub) OnSubscribe(fn SubscribeHook) *Hub {
+	hub.mu.Lock()
+	hub.onSubscribe = fn
+	hub.mu.Unlock()
+	return hub
+}
 
 // OnPublish registers publish hook.
-func (hub *Hub) OnPublish(fn PublishHook) *Hub { hub.onPublish = fn; return hub }
+func (hub *Hub) OnPublish(fn PublishHook) *Hub {
+	hub.mu.Lock()
+	hub.onPublish = fn
+	hub.mu.Unlock()
+	return hub
+}
 
 // Use adds websocket event middleware.
 func (hub *Hub) Use(middlewares ...Middleware) *Hub {
@@ -146,9 +163,10 @@ func (hub *Hub) Serve(ctx *route.Context) error {
 	if hub.closed.Load() {
 		return ctx.Error(http.StatusServiceUnavailable, "websocket hub is closed")
 	}
+	cfg := hub.getConfig()
 	identity := &Identity{}
-	if hub.config.Auth != nil {
-		resolved, err := hub.config.Auth(ctx)
+	if cfg.Auth != nil {
+		resolved, err := cfg.Auth(ctx)
 		if err != nil {
 			return ctx.Error(http.StatusUnauthorized, err)
 		}
@@ -156,11 +174,11 @@ func (hub *Hub) Serve(ctx *route.Context) error {
 			identity = resolved
 		}
 	}
-	conn, err := websocket.Accept(ctx.Response(), ctx.Request(), &websocket.AcceptOptions{OriginPatterns: hub.config.Origin})
+	conn, err := websocket.Accept(ctx.Response(), ctx.Request(), &websocket.AcceptOptions{OriginPatterns: cfg.Origin})
 	if err != nil {
 		return err
 	}
-	conn.SetReadLimit(hub.config.MaxMessageSize)
+	conn.SetReadLimit(cfg.MaxMessageSize)
 	client := newClient(hub, conn, *identity, ctx.IP(), ctx.Header[string]("User-Agent"))
 	hub.register(client)
 	go client.writeLoop()
@@ -174,8 +192,8 @@ func (hub *Hub) readLoop(client *Client) {
 		var message Message
 		ctx := context.Background()
 		cancel := func() {}
-		if hub.config.ReadTimeout > 0 {
-			ctx, cancel = context.WithTimeout(ctx, hub.config.ReadTimeout)
+		if readTimeout := hub.getConfig().ReadTimeout; readTimeout > 0 {
+			ctx, cancel = context.WithTimeout(ctx, readTimeout)
 		}
 		err := wsjson.Read(ctx, client.conn, &message)
 		cancel()
@@ -234,13 +252,15 @@ func (hub *Hub) eventHandler(event string) Handler {
 func (hub *Hub) register(client *Client) {
 	hub.mu.Lock()
 	hub.clients[client.id] = client
+	presence := hub.config.Presence
 	hub.mu.Unlock()
-	_ = hub.config.Presence.Set(context.Background(), client.info())
+	_ = presence.Set(context.Background(), client.info())
 }
 
 func (hub *Hub) unregister(client *Client) {
 	hub.mu.Lock()
 	delete(hub.clients, client.id)
+	client.mu.Lock()
 	for channel := range client.channels {
 		if clients := hub.channels[channel]; clients != nil {
 			delete(clients, client.id)
@@ -249,16 +269,21 @@ func (hub *Hub) unregister(client *Client) {
 			}
 		}
 	}
+	client.mu.Unlock()
+	presence := hub.config.Presence
 	hub.mu.Unlock()
-	_ = hub.config.Presence.Remove(context.Background(), client.id)
+	_ = presence.Remove(context.Background(), client.id)
 }
 
 func (hub *Hub) subscribe(ctx *Context, client *Client, channel string) error {
 	if channel == "" {
 		return errors.New("channel is required")
 	}
-	if ctx != nil && hub.onSubscribe != nil {
-		if err := hub.onSubscribe(ctx, channel); err != nil {
+	hub.mu.RLock()
+	onSubscribe := hub.onSubscribe
+	hub.mu.RUnlock()
+	if ctx != nil && onSubscribe != nil {
+		if err := onSubscribe(ctx, channel); err != nil {
 			return err
 		}
 	}
@@ -270,8 +295,9 @@ func (hub *Hub) subscribe(ctx *Context, client *Client, channel string) error {
 	client.mu.Lock()
 	client.channels[channel] = struct{}{}
 	client.mu.Unlock()
+	presence := hub.config.Presence
 	hub.mu.Unlock()
-	return hub.config.Presence.Set(context.Background(), client.info())
+	return presence.Set(context.Background(), client.info())
 }
 
 func (hub *Hub) unsubscribe(client *Client, channel string) error {
@@ -285,8 +311,9 @@ func (hub *Hub) unsubscribe(client *Client, channel string) error {
 	client.mu.Lock()
 	delete(client.channels, channel)
 	client.mu.Unlock()
+	presence := hub.config.Presence
 	hub.mu.Unlock()
-	return hub.config.Presence.Set(context.Background(), client.info())
+	return presence.Set(context.Background(), client.info())
 }
 
 // Publish publishes an event to a channel.
@@ -296,14 +323,18 @@ func (hub *Hub) Publish(channel string, event string, data any) error {
 
 // PublishContext publishes an event to a channel.
 func (hub *Hub) PublishContext(ctx context.Context, channel string, event string, data any) error {
-	if hub.onPublish != nil {
-		if err := hub.onPublish(ctx, channel, event, data); err != nil {
+	hub.mu.RLock()
+	onPublish := hub.onPublish
+	cfg := hub.config
+	hub.mu.RUnlock()
+	if onPublish != nil {
+		if err := onPublish(ctx, channel, event, data); err != nil {
 			return err
 		}
 	}
-	packet := Packet{Channel: channel, Event: event, Data: data, Origin: hub.config.Node}
+	packet := Packet{Channel: channel, Event: event, Data: data, Origin: cfg.Node}
 	localErr := hub.publishLocal(channel, packet)
-	brokerErr := hub.config.Broker.Publish(ctx, channel, packet)
+	brokerErr := cfg.Broker.Publish(ctx, channel, packet)
 	return errors.Join(localErr, brokerErr)
 }
 
@@ -330,9 +361,10 @@ func (hub *Hub) Broadcast(event string, data any) error {
 
 // BroadcastContext sends an event to all connected clients.
 func (hub *Hub) BroadcastContext(ctx context.Context, event string, data any) error {
-	packet := Packet{Event: event, Data: data, Origin: hub.config.Node}
+	cfg := hub.getConfig()
+	packet := Packet{Event: event, Data: data, Origin: cfg.Node}
 	localErr := hub.broadcastLocal(packet)
-	brokerErr := hub.config.Broker.Publish(ctx, "", packet)
+	brokerErr := cfg.Broker.Publish(ctx, "", packet)
 	return errors.Join(localErr, brokerErr)
 }
 
@@ -394,13 +426,13 @@ func (hub *Hub) Client(id string) (*ClientInfo, bool) {
 
 // Clients returns online clients.
 func (hub *Hub) Clients(filters ...Filter) []ClientInfo {
-	items, _ := hub.config.Presence.Clients(context.Background(), filters...)
+	items, _ := hub.getConfig().Presence.Clients(context.Background(), filters...)
 	return items
 }
 
 // Channels returns channel stats.
 func (hub *Hub) Channels() []ChannelInfo {
-	items, _ := hub.config.Presence.Channels(context.Background())
+	items, _ := hub.getConfig().Presence.Channels(context.Background())
 	return items
 }
 
@@ -456,8 +488,9 @@ func (hub *Hub) KickChannel(channel string, reason CloseReason) error {
 func (hub *Hub) Start(ctx context.Context) error {
 	hub.closed.Store(false)
 	hub.started.Store(true)
-	return hub.config.Broker.Subscribe(ctx, hub.config.Node, func(packet Packet) error {
-		if packet.Origin == hub.config.Node {
+	cfg := hub.getConfig()
+	return cfg.Broker.Subscribe(ctx, cfg.Node, func(packet Packet) error {
+		if packet.Origin == hub.getConfig().Node {
 			return nil
 		}
 		if packet.Channel == "" {
@@ -476,11 +509,12 @@ func (hub *Hub) Stop(ctx context.Context) error {
 	for _, client := range hub.clients {
 		clients = append(clients, client)
 	}
+	cfg := hub.config
 	hub.mu.RUnlock()
 	for _, client := range clients {
 		_ = client.close(websocket.StatusGoingAway, "server shutdown")
 	}
-	return errors.Join(hub.config.Broker.Close(ctx), hub.config.Presence.Close(ctx))
+	return errors.Join(cfg.Broker.Close(ctx), cfg.Presence.Close(ctx))
 }
 
 // Status returns host status.

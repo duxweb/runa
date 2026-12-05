@@ -71,6 +71,7 @@ func (definition Define[Input, Output]) compile() (Info, error) {
 	if err := json.Unmarshal(schemaJSON, &schemaDocument); err != nil {
 		return Info{}, fmt.Errorf("decode tool %s input schema: %w", definition.Name, err)
 	}
+	schemaMap, _ := schemaDocument.(map[string]any)
 	if err := compiler.AddResource(inputSchemaURL, schemaDocument); err != nil {
 		return Info{}, fmt.Errorf("compile tool %s input schema: %w", definition.Name, err)
 	}
@@ -79,16 +80,17 @@ func (definition Define[Input, Output]) compile() (Info, error) {
 		return Info{}, fmt.Errorf("compile tool %s input schema: %w", definition.Name, err)
 	}
 	return Info{
-		Name:         definition.Name,
-		Description:  definition.Description,
-		Permission:   definition.Permission,
-		Risk:         definition.Risk,
-		InputSchema:  inputSchema,
-		OutputSchema: outputSchema,
+		Name:           definition.Name,
+		Description:    definition.Description,
+		Permission:     definition.Permission,
+		Risk:           definition.Risk,
+		InputSchema:    inputSchema,
+		OutputSchema:   outputSchema,
+		inputSchemaMap: schemaMap,
 		invoke: func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
 			var document any
 			if err := json.Unmarshal(input, &document); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("tool %s input must be valid JSON: %w", definition.Name, err)
 			}
 			if err := inputValidator.Validate(document); err != nil {
 				return nil, fmt.Errorf("tool %s input validation: %w", definition.Name, err)
@@ -117,22 +119,39 @@ func (definition Define[Input, Output]) compile() (Info, error) {
 
 // Info is a compiled, invokable tool snapshot.
 type Info struct {
-	Name         string             `json:"name"`
-	Description  string             `json:"description"`
-	Permission   string             `json:"permission"`
-	Risk         Risk               `json:"risk"`
-	InputSchema  *jsonschema.Schema `json:"inputSchema"`
-	OutputSchema *jsonschema.Schema `json:"outputSchema"`
-	invoke       func(context.Context, json.RawMessage) (json.RawMessage, error)
+	Name           string             `json:"name"`
+	Description    string             `json:"description"`
+	Permission     string             `json:"permission"`
+	Risk           Risk               `json:"risk"`
+	InputSchema    *jsonschema.Schema `json:"inputSchema"`
+	OutputSchema   *jsonschema.Schema `json:"outputSchema"`
+	inputSchemaMap map[string]any
+	invoke         func(context.Context, json.RawMessage) (json.RawMessage, error)
+}
+
+// InputSchemaMap returns the compiled input JSON schema as a map.
+func (info Info) InputSchemaMap() map[string]any {
+	if info.inputSchemaMap != nil {
+		return info.inputSchemaMap
+	}
+	if info.InputSchema == nil {
+		return nil
+	}
+	raw, err := json.Marshal(info.InputSchema)
+	if err != nil {
+		return nil
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return nil
+	}
+	return schema
 }
 
 // Invoke validates and runs an input document, returning a JSON output.
 func (info Info) Invoke(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
 	if info.invoke == nil {
 		return nil, ErrInvalidDefinition
-	}
-	if !json.Valid(input) {
-		return nil, fmt.Errorf("tool %s input must be valid JSON", info.Name)
 	}
 	return info.invoke(ctx, input)
 }

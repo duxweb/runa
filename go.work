@@ -16,6 +16,7 @@ use (
 	./ai/session
 	./ai/session/orostore
 	./ai/tool
+	./ai/tool/crudtool
 	./ai/uistream
 	./ai/vector
 	./ai/vector/database

@@ -39,7 +39,9 @@ func (ctx *Context) Negotiate(offers ...string) string {
 			if score < 0 {
 				continue
 			}
-			if score > specificity || (score == specificity && len(item.params) > parameters) {
+			if score > specificity ||
+				(score == specificity && len(item.params) > parameters) ||
+				(score == specificity && len(item.params) == parameters && item.quality > quality) {
 				quality, specificity, parameters = item.quality, score, len(item.params)
 			}
 		}

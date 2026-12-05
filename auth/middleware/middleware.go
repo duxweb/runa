@@ -93,7 +93,7 @@ func PermissionInfo(routes []*route.Route) []auth.PermissionInfo {
 			Path:        item.Path,
 			Tags:        append([]string(nil), item.TagList...),
 			Description: item.DescriptionText,
-			Meta:        cloneMeta(item.MetaData),
+			Meta:        core.CloneMap(item.MetaData),
 		})
 	}
 	return items
@@ -237,7 +237,11 @@ func routeAuthMode(item *route.Route) string {
 }
 
 func routeSkipPermission(item *route.Route) bool {
-	return item != nil && item.MetaAs[bool]("can") == false && item.MetaData != nil && item.MetaData["can"] != nil
+	if item == nil || item.MetaData == nil {
+		return false
+	}
+	value, ok := item.MetaData["can"].(bool)
+	return ok && !value
 }
 
 func routeID(item *route.Route) string {
@@ -245,15 +249,4 @@ func routeID(item *route.Route) string {
 		return ""
 	}
 	return item.RouteID()
-}
-
-func cloneMeta(value core.Map) core.Map {
-	if value == nil {
-		return nil
-	}
-	cloned := make(core.Map, len(value))
-	for key, item := range value {
-		cloned[key] = item
-	}
-	return cloned
 }

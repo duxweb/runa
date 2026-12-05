@@ -25,7 +25,7 @@ type AssetResolver interface {
 // Service returns an app-scoped service injected by the route registry.
 func (ctx *Context) Service[T any](name ...string) T {
 	var zero T
-	if ctx == nil || ctx.services == nil {
+	if ctx == nil || (ctx.services == nil && ctx.servicesByType == nil) {
 		return zero
 	}
 	key := ""
@@ -34,6 +34,11 @@ func (ctx *Context) Service[T any](name ...string) T {
 	}
 	if key != "" {
 		if value, ok := ctx.services[key].(T); ok {
+			return value
+		}
+	}
+	if ctx.servicesByType != nil {
+		if value, ok := ctx.servicesByType[reflect.TypeFor[T]()].(T); ok {
 			return value
 		}
 	}

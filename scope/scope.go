@@ -24,9 +24,8 @@ type Scope struct {
 // New creates a runtime scope.
 func New(ctx context.Context, kind Kind) *Scope {
 	return &Scope{
-		ctx:    core.NormalizeContext(ctx),
-		kind:   kind,
-		locals: make(core.Map),
+		ctx:  core.NormalizeContext(ctx),
+		kind: kind,
 	}
 }
 
@@ -54,6 +53,9 @@ func (scope *Scope) Kind() Kind {
 // Set stores a local value.
 func (scope *Scope) Set(key string, value any) {
 	scope.mu.Lock()
+	if scope.locals == nil {
+		scope.locals = make(core.Map)
+	}
 	scope.locals[key] = value
 	scope.mu.Unlock()
 }
@@ -114,7 +116,7 @@ func (scope *Scope) Close() error {
 	ctx := scope.ctx
 	cleanups := append([]Cleanup(nil), scope.cleanups...)
 	scope.cleanups = nil
-	scope.locals = make(core.Map)
+	scope.locals = nil
 	scope.mu.Unlock()
 
 	var joined error

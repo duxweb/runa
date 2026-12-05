@@ -1,6 +1,7 @@
 package route
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -10,6 +11,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"reflect"
 	"runtime"
 	"strings"
 
@@ -27,21 +29,19 @@ type Context struct {
 	scope   *scope.Scope
 	status  int
 
-	lang        string
-	defaultLang string
-	langSources []LangSource
-	translator  Translator
-	config      *config.Store
-	services    map[string]any
-	savers      []func(context.Context) error
-	viewDomain  string
+	lang           string
+	defaultLang    string
+	langSources    []LangSource
+	translator     Translator
+	config         *config.Store
+	services       map[string]any
+	servicesByType map[reflect.Type]any
+	savers         []func(context.Context) error
+	viewDomain     string
 }
 
 // NewContext creates a route context.
 func NewContext(writer http.ResponseWriter, request *http.Request, route *Route, params map[string]string, requestScope ...*scope.Scope) *Context {
-	if params == nil {
-		params = make(map[string]string)
-	}
 	currentScope := firstScope(requestScope...)
 	if currentScope == nil {
 		currentScope = scope.New(request.Context(), scope.HTTP)
@@ -74,7 +74,7 @@ func (ctx *Context) Body() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx.request.Body = io.NopCloser(strings.NewReader(string(body)))
+	ctx.request.Body = io.NopCloser(bytes.NewReader(body))
 	return body, nil
 }
 

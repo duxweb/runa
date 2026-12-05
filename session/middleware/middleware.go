@@ -21,7 +21,7 @@ func Use(name ...string) route.Middleware {
 				return errors.New("session is not configured")
 			}
 			if _, err := Resolve(ctx, registry, value); err != nil {
-				panic(err.Error())
+				return err
 			}
 			return next(ctx)
 		}

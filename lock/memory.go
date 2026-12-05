@@ -25,6 +25,7 @@ type memoryStore struct {
 	options DriverOptions
 	locks   map[string]State
 	seq     atomic.Uint64
+	ops     uint64
 }
 
 func (store *memoryStore) Name() string {
@@ -44,6 +45,14 @@ func (store *memoryStore) Try(ctx context.Context, key string, token string, ttl
 	now := core.Now()
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	store.ops++
+	if store.ops%256 == 0 || len(store.locks) > 1024 {
+		for k, s := range store.locks {
+			if !s.ExpiresAt.After(now) {
+				delete(store.locks, k)
+			}
+		}
+	}
 	if state, ok := store.locks[key]; ok && state.ExpiresAt.After(now) {
 		return State{}, false, nil
 	}
@@ -69,6 +78,9 @@ func (store *memoryStore) Renew(ctx context.Context, key string, token string, t
 	defer store.mu.Unlock()
 	state, ok := store.locks[key]
 	if !ok || state.Token != token || !state.ExpiresAt.After(now) {
+		if ok && !state.ExpiresAt.After(now) {
+			delete(store.locks, key)
+		}
 		return ErrNotHeld
 	}
 	state.ExpiresAt = now.Add(ttl)

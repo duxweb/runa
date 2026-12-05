@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -71,7 +72,7 @@ func Tools(res *resource.Resource, actions ...crud.Action) ([]tool.Define[Input,
 				}
 				path := item.Path
 				if strings.Contains(path, "{") {
-					if input.ID == "" || strings.ContainsAny(input.ID, "/\\") {
+					if input.ID == "" || input.ID == "." || input.ID == ".." || strings.ContainsAny(input.ID, "/\\") {
 						return nil, errors.New("crudtool: a valid record identifier is required")
 					}
 					start, end := strings.Index(path, "{"), strings.Index(path, "}")
@@ -87,12 +88,18 @@ func Tools(res *resource.Resource, actions ...crud.Action) ([]tool.Define[Input,
 				if len(query) > 0 {
 					path += "?" + query.Encode()
 				}
-				body, err := json.Marshal(input.Data)
-				if err != nil {
-					return nil, err
+				var bodyReader io.Reader
+				if input.Data != nil {
+					body, err := json.Marshal(input.Data)
+					if err != nil {
+						return nil, err
+					}
+					bodyReader = bytes.NewReader(body)
 				}
-				request := httptest.NewRequest(item.Method, path, bytes.NewReader(body)).WithContext(ctx)
-				request.Header.Set("Content-Type", "application/json")
+				request := httptest.NewRequest(item.Method, path, bodyReader).WithContext(ctx)
+				if input.Data != nil {
+					request.Header.Set("Content-Type", "application/json")
+				}
 				response := httptest.NewRecorder()
 				handler, err := registry.Build()
 				if err != nil {

@@ -1,7 +1,6 @@
 package static
 
 import (
-	"bytes"
 	"net/http"
 	"path"
 	"strings"
@@ -34,14 +33,30 @@ func New(configs ...Config) route.Middleware {
 				return next(ctx)
 			}
 
-			request := ctx.Request().Clone(ctx.Request().Context())
-			request.URL.Path = stripPrefix(requestPath, config.Path)
-			buffer := newResponseBuffer()
-			server.ServeHTTP(buffer, request)
-			if buffer.Status() == http.StatusNotFound {
+			targetPath := stripPrefix(requestPath, config.Path)
+			file, err := config.Root.Open(targetPath)
+			if err != nil {
 				return next(ctx)
 			}
-			buffer.FlushTo(ctx.Response())
+			info, statErr := file.Stat()
+			_ = file.Close()
+			if statErr != nil {
+				return next(ctx)
+			}
+			if info.IsDir() {
+				if !config.Index {
+					return next(ctx)
+				}
+				indexFile, indexErr := config.Root.Open(path.Join(targetPath, "index.html"))
+				if indexErr != nil {
+					return next(ctx)
+				}
+				_ = indexFile.Close()
+			}
+
+			request := ctx.Request().Clone(ctx.Request().Context())
+			request.URL.Path = targetPath
+			server.ServeHTTP(ctx.Response(), request)
 			return nil
 		}
 	}
@@ -91,49 +106,4 @@ func stripPrefix(requestPath string, prefix string) string {
 		return "/"
 	}
 	return path.Clean("/" + trimmed)
-}
-
-type responseBuffer struct {
-	header http.Header
-	body   bytes.Buffer
-	status int
-}
-
-func newResponseBuffer() *responseBuffer {
-	return &responseBuffer{header: make(http.Header)}
-}
-
-func (buffer *responseBuffer) Header() http.Header {
-	return buffer.header
-}
-
-func (buffer *responseBuffer) Write(body []byte) (int, error) {
-	if buffer.status == 0 {
-		buffer.status = http.StatusOK
-	}
-	return buffer.body.Write(body)
-}
-
-func (buffer *responseBuffer) WriteHeader(status int) {
-	if buffer.status != 0 {
-		return
-	}
-	buffer.status = status
-}
-
-func (buffer *responseBuffer) Status() int {
-	if buffer.status == 0 {
-		return http.StatusOK
-	}
-	return buffer.status
-}
-
-func (buffer *responseBuffer) FlushTo(writer http.ResponseWriter) {
-	for key, values := range buffer.header {
-		for _, value := range values {
-			writer.Header().Add(key, value)
-		}
-	}
-	writer.WriteHeader(buffer.Status())
-	_, _ = writer.Write(buffer.body.Bytes())
 }

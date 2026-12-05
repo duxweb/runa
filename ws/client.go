@@ -42,7 +42,7 @@ func newClient(hub *Hub, conn *websocket.Conn, identity Identity, ip string, use
 		lastSeen:  now,
 		ip:        ip,
 		userAgent: userAgent,
-		send:      make(chan any, hub.config.SendBuffer),
+		send:      make(chan any, hub.getConfig().SendBuffer),
 		done:      make(chan struct{}),
 		channels:  make(map[string]struct{}),
 	}
@@ -96,22 +96,23 @@ func (client *Client) writeLoop() {
 	defer client.close(websocket.StatusGoingAway, "writer stopped")
 	var ticker *time.Ticker
 	var ticks <-chan time.Time
-	if client.hub.config.PingInterval > 0 {
-		ticker = time.NewTicker(client.hub.config.PingInterval)
+	cfg := client.hub.getConfig()
+	if cfg.PingInterval > 0 {
+		ticker = time.NewTicker(cfg.PingInterval)
 		ticks = ticker.C
 		defer ticker.Stop()
 	}
 	for {
 		select {
 		case value := <-client.send:
-			ctx, cancel := context.WithTimeout(context.Background(), client.hub.config.WriteTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), client.hub.getConfig().WriteTimeout)
 			err := wsjson.Write(ctx, client.conn, value)
 			cancel()
 			if err != nil {
 				return
 			}
 		case <-ticks:
-			ctx, cancel := context.WithTimeout(context.Background(), client.hub.config.PongTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), client.hub.getConfig().PongTimeout)
 			err := client.conn.Ping(ctx)
 			cancel()
 			if err != nil {
@@ -142,7 +143,7 @@ func (client *Client) touch() {
 	client.lastSeen = core.Now()
 	info := client.infoLocked()
 	client.mu.Unlock()
-	_ = client.hub.config.Presence.Set(context.Background(), info)
+	_ = client.hub.getConfig().Presence.Set(context.Background(), info)
 }
 
 func (client *Client) info() ClientInfo {
@@ -157,7 +158,7 @@ func (client *Client) infoLocked() ClientInfo {
 	return ClientInfo{
 		ID:        client.id,
 		Name:      client.identity.Name,
-		Node:      client.hub.config.Node,
+		Node:      client.hub.getConfig().Node,
 		Channels:  channels,
 		Connected: client.connected,
 		LastSeen:  client.lastSeen,

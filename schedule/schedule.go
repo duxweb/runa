@@ -70,9 +70,6 @@ func (registry *Registry) Register[T any](name string, spec string, taskName str
 		}
 	}
 	body, err := task.MarshalPayload(payload)
-	if err != nil {
-		return
-	}
 	payloadType := core.TypeOf[T]()
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
@@ -91,6 +88,7 @@ func (registry *Registry) Register[T any](name string, spec string, taskName str
 		skipIfQueued:   opts.SkipIfQueued,
 		delayIfRunning: opts.DelayIfRunning,
 		meta:           core.CloneMap(opts.Meta),
+		marshalErr:     err,
 	})
 }
 
@@ -105,6 +103,9 @@ func (registry *Registry) Freeze(tasks interface {
 			return fmt.Errorf("schedule %s already registered", name)
 		}
 		item := entries[0]
+		if item.marshalErr != nil {
+			return fmt.Errorf("schedule %s payload: %w", name, item.marshalErr)
+		}
 		payload, ok := tasks.PayloadType(item.task)
 		if !ok {
 			return fmt.Errorf("schedule %s task %s is not registered", name, item.task)
@@ -116,7 +117,6 @@ func (registry *Registry) Freeze(tasks interface {
 			return fmt.Errorf("schedule %s spec: %w", name, err)
 		}
 	}
-	registry.frozen = true
 	return nil
 }
 
@@ -177,6 +177,7 @@ type entry struct {
 	skipIfQueued   bool
 	delayIfRunning bool
 	meta           core.Map
+	marshalErr     error
 }
 
 // Unit runs scheduled jobs as a host unit.
@@ -184,6 +185,7 @@ type Unit struct {
 	registry *Registry
 	tasks    *task.Registry
 	cron     *cron.Cron
+	cancel   context.CancelFunc
 	status   host.Status
 	mu       sync.Mutex
 	state    map[string]*runState
@@ -199,28 +201,36 @@ func (unit *Unit) Name() string { return "schedule" }
 // Start starts the scheduler.
 func (unit *Unit) Start(ctx context.Context) error {
 	unit.mu.Lock()
-	if unit.status == host.Running {
+	if unit.status == host.Running || unit.status == host.Starting {
 		unit.mu.Unlock()
 		return nil
 	}
 	unit.status = host.Starting
 	unit.mu.Unlock()
 
+	runCtx, cancel := context.WithCancel(context.Background())
 	cronRunner := cron.New(cron.WithParser(scheduleParser()))
 	for _, item := range unit.registry.list() {
 		if !item.enabled {
 			continue
 		}
+		if item.marshalErr != nil {
+			cancel()
+			unit.setStatus(host.Failed)
+			return fmt.Errorf("schedule %s payload: %w", item.name, item.marshalErr)
+		}
 		_, schedule, err := parseSchedule(item.spec, scheduleTimezone(item))
 		if err != nil {
+			cancel()
 			unit.setStatus(host.Failed)
 			return err
 		}
 		item := item
-		cronRunner.Schedule(schedule, cron.FuncJob(func() { unit.run(ctx, item) }))
+		cronRunner.Schedule(schedule, cron.FuncJob(func() { unit.run(runCtx, item) }))
 	}
 	unit.mu.Lock()
 	unit.cron = cronRunner
+	unit.cancel = cancel
 	unit.status = host.Running
 	unit.mu.Unlock()
 	cronRunner.Start()
@@ -229,10 +239,16 @@ func (unit *Unit) Start(ctx context.Context) error {
 
 // Stop stops the scheduler and waits for running jobs.
 func (unit *Unit) Stop(ctx context.Context) error {
+	ctx = core.NormalizeContext(ctx)
 	unit.mu.Lock()
 	cronRunner := unit.cron
+	cancel := unit.cancel
+	unit.cancel = nil
 	unit.status = host.Stopping
 	unit.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if cronRunner != nil {
 		stopped := cronRunner.Stop()
 		select {

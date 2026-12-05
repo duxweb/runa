@@ -98,12 +98,8 @@ func (handler *Handler) newServer(identity Identity) *sdk.Server {
 		if definition.Risk == tool.Destructive || (definition.Risk == tool.Write && !identity.AllowWrite) {
 			continue
 		}
-		inputSchema, err := json.Marshal(definition.InputSchema)
-		if err != nil {
-			continue
-		}
-		var schema map[string]any
-		if json.Unmarshal(inputSchema, &schema) != nil || schema["type"] != "object" {
+		schema := definition.InputSchemaMap()
+		if schema == nil || schema["type"] != "object" {
 			continue
 		}
 		readOnly := definition.Risk == tool.Read

@@ -115,7 +115,7 @@ func (registry *Registry) Load(ctx context.Context, name string, rawCookie strin
 		if err != nil {
 			return nil, err
 		}
-		id = newID
+		return newSession(name, newID, driver, pool.options, nil, true, setter), nil
 	}
 	data, loaded, err := driver.Load(ctx, id)
 	if err != nil {

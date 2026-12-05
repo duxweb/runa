@@ -3,6 +3,7 @@ package route
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/duxweb/runa/config"
@@ -10,15 +11,21 @@ import (
 )
 
 func buildRuntime(registry *Registry) (http.Handler, error) {
+	return buildRuntimeFor(registry, registry.Routes())
+}
+
+func buildRuntimeFor(registry *Registry, routes []*Route) (http.Handler, error) {
 	mux := http.NewServeMux()
 	fallback := http.NewServeMux()
 	appPipeline := registry.ErrorPipeline()
 	appEnvelope := registry.EnvelopeDef()
 	appLang := registry.LangConfig()
+	appLang.Default = strings.TrimSpace(appLang.Default)
 	appTranslator := registry.TranslatorDef()
 	appConfig := registry.ConfigDef()
 	appServices := registry.Services()
-	for _, item := range registry.Routes() {
+	appServicesByType := registry.servicesByTypeSnapshot()
+	for _, item := range routes {
 		snapshot := *item
 		route := &snapshot
 		target := mux
@@ -28,13 +35,15 @@ func buildRuntime(registry *Registry) (http.Handler, error) {
 		if route.EnvelopeDef == nil && !route.RawResponse {
 			route.EnvelopeDef = appEnvelope
 		}
+		names := paramNames(route.Path)
+		compiled := route.compile()
+		pipeline := route.errorPipeline(appPipeline)
 		handler := func(writer http.ResponseWriter, request *http.Request) {
 			requestScope := scope.New(request.Context(), scope.HTTP)
 			defer requestScope.Close()
 			recorder := NewStatusRecorder(writer)
-			ctx := NewContext(recorder, request, route, routeParams(route, request), requestScope)
-			injectContext(ctx, appLang, appTranslator, appConfig, appServices)
-			pipeline := route.errorPipeline(appPipeline)
+			ctx := NewContext(recorder, request, route, extractRouteParams(names, request), requestScope)
+			injectContext(ctx, appLang, appTranslator, appConfig, appServices, appServicesByType)
 			defer func() {
 				if value := recover(); value != nil {
 					if recorder.Written() {
@@ -44,7 +53,7 @@ func buildRuntime(registry *Registry) (http.Handler, error) {
 					_ = pipeline.Handle(ctx, newPanicError(value))
 				}
 			}()
-			if err := route.run(ctx); err != nil {
+			if err := compiled(ctx); err != nil {
 				if recorder.Written() {
 					logServerError(ctx, err)
 					return
@@ -63,13 +72,14 @@ func buildRuntime(registry *Registry) (http.Handler, error) {
 		}
 	}
 	return muxHandler{
-		mux:        mux,
-		fallback:   fallback,
-		pipeline:   appPipeline,
-		lang:       appLang,
-		translator: appTranslator,
-		config:     appConfig,
-		services:   appServices,
+		mux:            mux,
+		fallback:       fallback,
+		pipeline:       appPipeline,
+		lang:           appLang,
+		translator:     appTranslator,
+		config:         appConfig,
+		services:       appServices,
+		servicesByType: appServicesByType,
 	}, nil
 }
 
@@ -83,9 +93,12 @@ func handle(mux *http.ServeMux, pattern string, handler http.HandlerFunc) (err e
 	return nil
 }
 
-func routeParams(route *Route, request *http.Request) map[string]string {
-	params := make(map[string]string)
-	for _, name := range paramNames(route.Path) {
+func extractRouteParams(names []string, request *http.Request) map[string]string {
+	if len(names) == 0 {
+		return nil
+	}
+	params := make(map[string]string, len(names))
+	for _, name := range names {
 		params[name] = request.PathValue(name)
 	}
 	return params
@@ -107,13 +120,14 @@ func paramNames(path string) []string {
 }
 
 type muxHandler struct {
-	mux        *http.ServeMux
-	fallback   *http.ServeMux
-	pipeline   ErrorPipeline
-	lang       Lang
-	translator Translator
-	config     *config.Store
-	services   map[string]any
+	mux            *http.ServeMux
+	fallback       *http.ServeMux
+	pipeline       ErrorPipeline
+	lang           Lang
+	translator     Translator
+	config         *config.Store
+	services       map[string]any
+	servicesByType map[reflect.Type]any
 }
 
 func (handler muxHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -129,7 +143,7 @@ func (handler muxHandler) ServeHTTP(writer http.ResponseWriter, request *http.Re
 	requestScope := scope.New(request.Context(), scope.HTTP)
 	defer requestScope.Close()
 	ctx := NewContext(writer, request, nil, nil, requestScope)
-	injectContext(ctx, handler.lang, handler.translator, handler.config, handler.services)
+	injectContext(ctx, handler.lang, handler.translator, handler.config, handler.services, handler.servicesByType)
 	if allow := allowedMethods(request, handler.mux, handler.fallback); allow != "" {
 		writer.Header().Set("Allow", allow)
 		_ = handler.pipeline.Handle(ctx, methodNotAllowedError{})
@@ -171,15 +185,19 @@ func injectContext(
 	translator Translator,
 	config *config.Store,
 	services map[string]any,
+	servicesByType map[reflect.Type]any,
 ) {
 	ctx.setLangRuntime(lang, translator)
 	if language, ok := ctx.scope.Get("language").(string); ok && language != "" {
 		ctx.lang = language
 	}
-	ctx.scope.Set("language", ctx.Lang())
-	if ctx.scope.Get("trace_id") == nil && ctx.request.Header.Get("X-Request-ID") != "" {
-		ctx.scope.Set("trace_id", ctx.request.Header.Get("X-Request-ID"))
+	if resolved := ctx.Lang(); resolved != "" {
+		ctx.scope.Set("language", resolved)
+	}
+	if reqID := ctx.request.Header.Get("X-Request-ID"); reqID != "" && ctx.scope.Get("trace_id") == nil {
+		ctx.scope.Set("trace_id", reqID)
 	}
 	ctx.config = config
 	ctx.services = services
+	ctx.servicesByType = servicesByType
 }

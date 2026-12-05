@@ -262,6 +262,17 @@ func (app *App) Freeze(ctx context.Context) error {
 	app.freezing = true
 	app.mu.Unlock()
 
+	completed := false
+	defer func() {
+		app.mu.Lock()
+		if !completed {
+			app.broken = true
+		}
+		app.freezing = false
+		app.cond.Broadcast()
+		app.mu.Unlock()
+	}()
+
 	err := app.freeze(ctx)
 	if err == nil {
 		app.mu.Lock()
@@ -273,10 +284,7 @@ func (app *App) Freeze(ctx context.Context) error {
 			err = errors.Join(err, rollbackErr)
 		}
 	}
-	app.mu.Lock()
-	app.freezing = false
-	app.cond.Broadcast()
-	app.mu.Unlock()
+	completed = true
 	return err
 }
 
