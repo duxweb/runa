@@ -34,6 +34,7 @@ func (remote Remote) compile() (Info, error) {
 	if err := json.Unmarshal(encoded, &document); err != nil {
 		return Info{}, err
 	}
+	info.inputSchemaMap, _ = document.(map[string]any)
 	compiler := jsonschemavalidator.NewCompiler()
 	address := "urn:runa:tool:" + info.Name + ":input"
 	if err := compiler.AddResource(address, document); err != nil {

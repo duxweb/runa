@@ -285,7 +285,7 @@ func TestCrudCSVImportRejectsInvalidColumnType(t *testing.T) {
 	if result.Total != 1 || result.Success != 0 || result.Failed != 1 || store.created != 0 {
 		t.Fatalf("result=%#v created=%d", result, store.created)
 	}
-	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "状态 类型转换失败") {
+	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "状态 type conversion failed") {
 		t.Fatalf("errors = %#v", result.Errors)
 	}
 }

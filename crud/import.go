@@ -142,7 +142,7 @@ func (assign *ImportAssign[Model, Target]) assign() error {
 	}
 	value, ok := core.CastOK[Target](raw)
 	if !ok {
-		return fmt.Errorf("%s 类型转换失败", assign.source.name)
+		return fmt.Errorf("%s type conversion failed", assign.source.name)
 	}
 	*assign.target = value
 	assign.source.importer.ctx.markDirty(importFieldName(assign.source.importer.Model, assign.target, assign.source.name))
@@ -153,12 +153,12 @@ func (assign *ImportAssign[Model, Target]) callSet(raw string) error {
 	value := reflect.ValueOf(assign.set)
 	valueType := value.Type()
 	if valueType.NumIn() != 3 || valueType.NumOut() != 2 {
-		return fmt.Errorf("%s Set 回调签名不正确", assign.source.name)
+		return fmt.Errorf("%s Set callback has invalid signature", assign.source.name)
 	}
 	inputType := valueType.In(1)
 	input, ok := castReflect(raw, inputType)
 	if !ok {
-		return fmt.Errorf("%s 类型转换失败", assign.source.name)
+		return fmt.Errorf("%s type conversion failed", assign.source.name)
 	}
 	results := value.Call([]reflect.Value{
 		reflect.ValueOf(assign.source.importer.ctx),

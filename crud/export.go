@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/duxweb/runa/auth"
 	"github.com/duxweb/runa/core"
 	"github.com/duxweb/runa/route"
 	"github.com/duxweb/runa/storage"
@@ -95,8 +94,6 @@ func (exporter *Exporter[Model, Output]) runExport[Query any](builder *Builder[M
 			request.Auth = info.AuthData()
 		} else if info, ok := c.Locals("runa.auth").(interface{ DataMap() core.Map }); ok {
 			request.Auth = info.DataMap()
-		} else if info, ok := c.Locals("runa.auth").(*auth.Info); ok && info != nil {
-			request.Auth = info.Data
 		}
 		if exporter.config.queue.start != nil {
 			result, err := exporter.config.queue.start(c, request)

@@ -44,6 +44,14 @@ type Info struct {
 	Data   core.Map
 }
 
+// AuthData returns the auth data map for decoupled consumers.
+func (info *Info) AuthData() core.Map {
+	if info == nil {
+		return nil
+	}
+	return info.Data
+}
+
 // PermissionChecker checks one permission id.
 type PermissionChecker interface {
 	Check(ctx any, info *Info, id string) error

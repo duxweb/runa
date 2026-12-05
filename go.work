@@ -29,6 +29,7 @@ use (
 	./cluster/redis
 	./cmd/runa
 	./console
+	./core
 	./crud
 	./crud/excelize
 	./crud/orostore
@@ -136,6 +137,8 @@ replace github.com/duxweb/runa/cluster/redis v0.1.4 => ./cluster/redis
 replace github.com/duxweb/runa/cmd/runa v0.1.4 => ./cmd/runa
 
 replace github.com/duxweb/runa/console v0.1.4 => ./console
+
+replace github.com/duxweb/runa/core v0.1.4 => ./core
 
 replace github.com/duxweb/runa/crud v0.1.4 => ./crud
 

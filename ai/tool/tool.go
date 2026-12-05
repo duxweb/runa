@@ -11,7 +11,6 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/invopop/jsonschema"
 	jsonschemavalidator "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -58,9 +57,8 @@ func (definition Define[Input, Output]) compile() (Info, error) {
 	if definition.Risk != Read && definition.Risk != Write && definition.Risk != Destructive {
 		return Info{}, fmt.Errorf("%w: unsupported risk %q", ErrInvalidDefinition, definition.Risk)
 	}
-	reflector := &jsonschema.Reflector{Anonymous: true, ExpandedStruct: true}
-	inputSchema := reflector.Reflect(new(Input))
-	outputSchema := reflector.Reflect(new(Output))
+	inputSchema := reflectSchemaFor[Input]()
+	outputSchema := reflectSchemaFor[Output]()
 	compiler := jsonschemavalidator.NewCompiler()
 	inputSchemaURL := "urn:runa:tool:" + definition.Name + ":input"
 	schemaJSON, err := json.Marshal(inputSchema)
@@ -123,8 +121,8 @@ type Info struct {
 	Description    string             `json:"description"`
 	Permission     string             `json:"permission"`
 	Risk           Risk               `json:"risk"`
-	InputSchema    *jsonschema.Schema `json:"inputSchema"`
-	OutputSchema   *jsonschema.Schema `json:"outputSchema"`
+	InputSchema    *Schema        `json:"inputSchema"`
+	OutputSchema   *Schema        `json:"outputSchema"`
 	inputSchemaMap map[string]any
 	invoke         func(context.Context, json.RawMessage) (json.RawMessage, error)
 }

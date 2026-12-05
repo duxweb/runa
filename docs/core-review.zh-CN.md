@@ -53,3 +53,12 @@ Apple M4 Pro，Go 1.27.4，单个 Go 逻辑处理器（`-cpu=1`），每组运�
 ## 验证范围
 
 根目录（`core`、`host`、`runtime`、`kernel/registry`）及所有修改的子模块（`route`、`event`、`crud`、`crud/orostore`、`auth`、`session`、`storage`、`storage/s3`、`queue`、`task`、`schedule`、`validate`、`ws`、`lock`、`scope`、`middleware`、`ai/tool`、`ai/mcp`、`ai/tool/crudtool`）均通过 `go test -race -count=1 ./...`，包含本次新增的安全、死锁与并发回归测试。未对外部 Redis、AMQP、NATS、MQTT 与真实云端 S3 进行联调测试。
+
+## 架构深度重构
+
+在保持全部导出 API 100% 向后兼容的前提下，进一步解耦模块依赖边界并收敛第三方依赖：
+
+- **提取零依赖 `github.com/duxweb/runa/core` 子模块**。`core/*.go` 仅依赖 Go 标准库，独立为 `core/go.mod` 并纳入 `go.work` 与根 `go.mod`。审计全部子模块后，**8 个叶子/上层子模块**（`validate`、`scope`、`crud`、`crud/excelize`、`crud/orostore`、`middleware`、`rbac`、`resource`）移除对根模块 `github.com/duxweb/runa` 的直接依赖，改为依赖 `github.com/duxweb/runa/core` 并清理冗余的 `BurntSushi/toml`、`samber/do/v2`、`urfave/cli/v3` 间接依赖（其中 `validate` 与 `scope` 实现零外部第三方依赖）；`ai/tool/crudtool` 补充直接依赖 `github.com/duxweb/runa/core`。
+- **`crud` 与 `auth` 解耦**。为 `auth.Info` 增加 `AuthData() core.Map` 方法，`crud/export.go` 通过结构化接口 `interface{ AuthData() core.Map }` 读取认证数据并移除 `github.com/duxweb/runa/auth` 导入。`crud/go.mod` 总依赖项由 **15 项（6 直接 + 9 间接）降至 6 项（5 直接 + 1 间接）**，移除 `auth`、`cache`、`log`、`session`、`tint`、`toml`、`do/v2`、`cli/v3` 等 9 个依赖。
+- **`ai/tool` 移除 `invopop/jsonschema` 与预发布 YAML 依赖**。新增纯标准库 `reflect` 实现的 JSON Schema Draft 2020-12 生成器 `ai/tool/schema.go`（支持结构体、嵌套嵌入、指针、切片/数组、Map、基础类型、`time.Time`、`json.RawMessage`、`json` 与 `jsonschema` 标签及防递归保护），继续保留 `santhosh-tekuri/jsonschema/v6` 执行严格运行时校验。`ai/tool/go.mod` 总依赖项由 **7 项降至 2 项**，彻底移除 `invopop/jsonschema`、`bahlo/generic-list-go`、`buger/jsonparser`、`pb33f/ordered-map/v2` 及预发布版 `go.yaml.in/yaml/v4 v4.0.0-rc.2`（同步清理 `ai/mcp`、`ai/tool/crudtool`、`ai/agent` 对应间接依赖）。
+- **错误消息统一英文规范**。将 `route/input.go` 与 `crud/import.go` 中遗留的中文错误提示规范为一致的英文错误消息，并更新对应断言测试。

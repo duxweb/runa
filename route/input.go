@@ -107,7 +107,7 @@ func (ctx *Context) bindFields(value reflect.Value) error {
 			continue
 		}
 		if err := setField(field, raw); err != nil {
-			return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "cast", Message: fmt.Sprintf("%s 类型转换失败", fieldName(fieldType))})
+			return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "cast", Message: fmt.Sprintf("%s type conversion failed", fieldName(fieldType))})
 		}
 	}
 	return nil
@@ -207,7 +207,7 @@ func (ctx *Context) bindJSONBody(value reflect.Value) error {
 	}
 	body, err := io.ReadAll(ctx.request.Body)
 	if err != nil {
-		return validate.Invalid(validate.FieldError{Code: "body", Message: "请求体读取失败"})
+		return validate.Invalid(validate.FieldError{Code: "body", Message: "failed to read request body"})
 	}
 	ctx.request.Body = io.NopCloser(bytes.NewReader(body))
 	if len(bytes.TrimSpace(body)) == 0 {
@@ -215,7 +215,7 @@ func (ctx *Context) bindJSONBody(value reflect.Value) error {
 	}
 	target := value.Addr().Interface()
 	if err := json.Unmarshal(body, target); err != nil {
-		return validate.Invalid(validate.FieldError{Code: "json", Message: "JSON 格式错误"})
+		return validate.Invalid(validate.FieldError{Code: "json", Message: "invalid JSON format"})
 	}
 	return nil
 }
@@ -279,7 +279,7 @@ func (ctx *Context) bindBodyField(field reflect.Value, fieldType reflect.StructF
 	}
 	body, err := io.ReadAll(ctx.request.Body)
 	if err != nil {
-		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "body", Message: "请求体读取失败"})
+		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "body", Message: "failed to read request body"})
 	}
 	ctx.request.Body = io.NopCloser(bytes.NewReader(body))
 	switch mode {
@@ -292,7 +292,7 @@ func (ctx *Context) bindBodyField(field reflect.Value, fieldType reflect.StructF
 			return nil
 		}
 		if err := json.Unmarshal(body, field.Addr().Interface()); err != nil {
-			return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "json", Message: "JSON 格式错误"})
+			return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "json", Message: "invalid JSON format"})
 		}
 	case "bytes":
 		if field.Kind() == reflect.Slice && field.Type().Elem().Kind() == reflect.Uint8 {
@@ -330,7 +330,7 @@ func (ctx *Context) bindFileField(field reflect.Value, fieldType reflect.StructF
 		return nil
 	}
 	if err := ctx.request.ParseMultipartForm(32 << 20); err != nil && err != http.ErrNotMultipart {
-		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "file", Message: "文件上传解析失败"})
+		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "file", Message: "failed to parse uploaded file"})
 	}
 	name := fieldType.Tag.Get("file")
 	if name == "" || name == "-" || ctx.request.MultipartForm == nil || ctx.request.MultipartForm.File == nil {
@@ -345,7 +345,7 @@ func (ctx *Context) bindFileField(field reflect.Value, fieldType reflect.StructF
 		for _, header := range files {
 			item, ok := uploadFileValue(header, field.Type().Elem())
 			if !ok {
-				return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "file", Message: "文件字段类型错误"})
+				return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "file", Message: "invalid file field type"})
 			}
 			items = reflect.Append(items, item)
 		}
@@ -354,7 +354,7 @@ func (ctx *Context) bindFileField(field reflect.Value, fieldType reflect.StructF
 	}
 	item, ok := uploadFileValue(files[0], field.Type())
 	if !ok {
-		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "file", Message: "文件字段类型错误"})
+		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "file", Message: "invalid file field type"})
 	}
 	field.Set(item)
 	return nil
