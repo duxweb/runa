@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" role="img" aria-labelledby="runa-hero-title">
+  <title id="runa-hero-title">Runa — Precision Go Micro-Kernel Web Framework</title>
+  <defs>
+    <linearGradient id="runa-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="55%" stop-color="#111C35" />
+      <stop offset="100%" stop-color="#0B1222" />
+    </linearGradient>
+    <linearGradient id="runa-cyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#06B6D4" />
+      <stop offset="100%" stop-color="#22D3EE" />
+    </linearGradient>
+    <linearGradient id="runa-amber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#FBBF24" />
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="400" rx="16" fill="url(#runa-bg)" />
+  <rect x="1" y="1" width="1198" height="398" rx="15" fill="none" stroke="#1E293B" stroke-width="2" />
+
+  <!-- Subtle precision grid -->
+  <g stroke="#1E293B" stroke-width="1" opacity="0.6">
+    <line x1="680" y1="24" x2="680" y2="376" />
+    <line x1="760" y1="24" x2="760" y2="376" />
+    <line x1="840" y1="24" x2="840" y2="376" />
+    <line x1="920" y1="24" x2="920" y2="376" />
+    <line x1="1000" y1="24" x2="1000" y2="376" />
+    <line x1="1080" y1="24" x2="1080" y2="376" />
+    <line x1="640" y1="100" x2="1160" y2="100" />
+    <line x1="640" y1="200" x2="1160" y2="200" />
+    <line x1="640" y1="300" x2="1160" y2="300" />
+  </g>
+
+  <!-- Left brand & copy -->
+  <rect x="64" y="54" width="290" height="36" rx="18" fill="#1E293B" stroke="#06B6D4" stroke-width="1.5" />
+  <circle cx="88" cy="72" r="6" fill="#06B6D4" />
+  <text x="106" y="79" fill="#22D3EE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600">GO 1.27+ MICRO-KERNEL</text>
+
+  <text x="64" y="168" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="68" font-weight="800" letter-spacing="-1.5">Runa</text>
+  <rect x="64" y="186" width="124" height="5" rx="2.5" fill="url(#runa-cyan)" />
+
+  <text x="64" y="238" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="24" font-weight="600">Modular Go web framework for business apps.</text>
+  <text x="64" y="274" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20">Start with a lean kernel. Dock transports, capabilities,</text>
+  <text x="64" y="302" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20">and drivers as isolated Go modules on demand.</text>
+
+  <!-- Bottom proof pills -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600">
+    <rect x="64" y="326" width="184" height="36" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.5" />
+    <text x="80" y="350" fill="#22D3EE">646ns</text>
+    <text x="148" y="350" fill="#CBD5E1">dispatch</text>
+
+    <rect x="262" y="326" width="176" height="36" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.5" />
+    <text x="278" y="350" fill="#FBBF24">259ns</text>
+    <text x="346" y="350" fill="#CBD5E1">events</text>
+
+    <rect x="452" y="326" width="174" height="36" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1.5" />
+    <text x="468" y="350" fill="#22D3EE">0 alloc</text>
+    <text x="556" y="350" fill="#CBD5E1">cast</text>
+  </g>
+
+  <!-- Right motif: Modular plugin-slot kernel -->
+  <!-- Connector lines -->
+  <g stroke="#06B6D4" stroke-width="2.5" stroke-dasharray="6 5" opacity="0.8">
+    <line x1="780" y1="120" x2="840" y2="165" />
+    <line x1="1040" y1="120" x2="980" y2="165" />
+    <line x1="780" y1="280" x2="840" y2="235" />
+    <line x1="1040" y1="280" x2="980" y2="235" />
+  </g>
+
+  <!-- Top-left slot: Transports -->
+  <rect x="676" y="56" width="188" height="72" rx="12" fill="#1E293B" stroke="#06B6D4" stroke-width="2" />
+  <rect x="676" y="56" width="8" height="72" rx="4" fill="#06B6D4" />
+  <text x="700" y="86" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" font-weight="700">route / ws</text>
+  <text x="700" y="112" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18">Transports</text>
+
+  <!-- Top-right slot: Capabilities -->
+  <rect x="956" y="56" width="188" height="72" rx="12" fill="#1E293B" stroke="#F59E0B" stroke-width="2" />
+  <rect x="956" y="56" width="8" height="72" rx="4" fill="#F59E0B" />
+  <text x="980" y="86" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" font-weight="700">cache / queue</text>
+  <text x="980" y="112" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18">Capabilities</text>
+
+  <!-- Center Kernel Hub -->
+  <rect x="802" y="156" width="216" height="88" rx="14" fill="#0F172A" stroke="url(#runa-cyan)" stroke-width="3" />
+  <circle cx="826" cy="184" r="6" fill="#06B6D4" />
+  <circle cx="844" cy="184" r="6" fill="#F59E0B" />
+  <text x="862" y="191" fill="#22D3EE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700">runa.Kernel</text>
+  <text x="822" y="226" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18">DI · Lifecycle · Hosts</text>
+
+  <!-- Bottom-left slot: Business -->
+  <rect x="676" y="272" width="188" height="72" rx="12" fill="#1E293B" stroke="#334155" stroke-width="2" />
+  <rect x="676" y="272" width="8" height="72" rx="4" fill="#22D3EE" />
+  <text x="700" y="302" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" font-weight="700">auth / openapi</text>
+  <text x="700" y="328" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18">Web &amp; API</text>
+
+  <!-- Bottom-right slot: Drivers -->
+  <rect x="956" y="272" width="188" height="72" rx="12" fill="#1E293B" stroke="#334155" stroke-width="2" />
+  <rect x="956" y="272" width="8" height="72" rx="4" fill="url(#runa-amber)" />
+  <text x="980" y="302" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" font-weight="700">oro / redis / s3</text>
+  <text x="980" y="328" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18">Isolated Drivers</text>
+</svg>

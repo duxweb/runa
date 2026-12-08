@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" role="img" aria-labelledby="runa-arch-title">
+  <title id="runa-arch-title">Runa Four-Layer Micro-Kernel Architecture</title>
+  <rect x="0" y="0" width="1200" height="480" rx="16" fill="#0F172A" />
+  <rect x="1" y="1" width="1198" height="478" rx="15" fill="none" stroke="#1E293B" stroke-width="2" />
+
+  <text x="48" y="54" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="700">Runa Four-Layer Micro-Kernel Architecture</text>
+  <text x="48" y="84" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18">Each layer is composed of independent Go modules — zero unused dependencies in your binary.</text>
+
+  <!-- Layer 1: Transports -->
+  <rect x="48" y="108" width="1104" height="78" rx="12" fill="#1E293B" stroke="#06B6D4" stroke-width="2" />
+  <rect x="48" y="108" width="180" height="78" rx="12" fill="#083344" />
+  <text x="72" y="144" fill="#22D3EE" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">Transports</text>
+  <text x="72" y="170" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">Pluggable I/O</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600">
+    <rect x="248" y="124" width="190" height="46" rx="8" fill="#0F172A" stroke="#06B6D4" stroke-width="1.5" />
+    <text x="272" y="153" fill="#F8FAFC">route (HTTP)</text>
+
+    <rect x="458" y="124" width="190" height="46" rx="8" fill="#0F172A" stroke="#06B6D4" stroke-width="1.5" />
+    <text x="482" y="153" fill="#F8FAFC">ws (WebSocket)</text>
+
+    <rect x="668" y="124" width="210" height="46" rx="8" fill="#0F172A" stroke="#06B6D4" stroke-width="1.5" />
+    <text x="692" y="153" fill="#F8FAFC">jsonrpc (RPC)</text>
+
+    <rect x="898" y="124" width="234" height="46" rx="8" fill="#0F172A" stroke="#334155" stroke-width="1.5" stroke-dasharray="5 4" />
+    <text x="922" y="153" fill="#94A3B8">grpc (Planned)</text>
+  </g>
+
+  <!-- Layer 2: Kernel -->
+  <rect x="48" y="204" width="1104" height="82" rx="12" fill="#082F49" stroke="#22D3EE" stroke-width="2.5" />
+  <rect x="48" y="204" width="180" height="82" rx="12" fill="#06B6D4" />
+  <text x="72" y="241" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="800">Core Kernel</text>
+  <text x="72" y="268" fill="#083344" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700">runa</text>
+
+  <text x="252" y="240" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" font-weight="700">github.com/duxweb/runa</text>
+  <text x="252" y="268" fill="#BAE6FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18">Lifecycle · Typed DI · Config · Modules · Commands · Host Units · Errors · Clock</text>
+
+  <!-- Layer 3: Capabilities -->
+  <rect x="48" y="304" width="1104" height="72" rx="12" fill="#1E293B" stroke="#334155" stroke-width="2" />
+  <rect x="48" y="304" width="180" height="72" rx="12" fill="#1E293B" stroke="#334155" stroke-width="1.5" />
+  <text x="72" y="346" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">Capabilities</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600" fill="#E2E8F0">
+    <rect x="248" y="318" width="104" height="44" rx="8" fill="#0F172A" stroke="#334155" />
+    <text x="272" y="346">cache</text>
+
+    <rect x="366" y="318" width="104" height="44" rx="8" fill="#0F172A" stroke="#334155" />
+    <text x="390" y="346">queue</text>
+
+    <rect x="484" y="318" width="128" height="44" rx="8" fill="#0F172A" stroke="#334155" />
+    <text x="504" y="346">database</text>
+
+    <rect x="626" y="318" width="118" height="44" rx="8" fill="#0F172A" stroke="#334155" />
+    <text x="646" y="346">storage</text>
+
+    <rect x="758" y="318" width="96" height="44" rx="8" fill="#0F172A" stroke="#334155" />
+    <text x="782" y="346">auth</text>
+
+    <rect x="868" y="318" width="126" height="44" rx="8" fill="#0F172A" stroke="#334155" />
+    <text x="890" y="346">openapi</text>
+
+    <rect x="1008" y="318" width="124" height="44" rx="8" fill="#0F172A" stroke="#334155" />
+    <text x="1028" y="346">observe</text>
+  </g>
+
+  <!-- Layer 4: Drivers -->
+  <rect x="48" y="392" width="1104" height="66" rx="12" fill="#1E293B" stroke="#F59E0B" stroke-width="2" />
+  <rect x="48" y="392" width="180" height="66" rx="12" fill="#451A03" />
+  <text x="72" y="432" fill="#FBBF24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">Drivers</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600" fill="#FDE68A">
+    <rect x="248" y="404" width="156" height="42" rx="8" fill="#0F172A" stroke="#F59E0B" stroke-width="1.5" />
+    <text x="268" y="431">database/oro</text>
+
+    <rect x="418" y="404" width="144" height="42" rx="8" fill="#0F172A" stroke="#F59E0B" stroke-width="1.5" />
+    <text x="436" y="431">cache/redis</text>
+
+    <rect x="576" y="404" width="144" height="42" rx="8" fill="#0F172A" stroke="#F59E0B" stroke-width="1.5" />
+    <text x="594" y="431">queue/amqp</text>
+
+    <rect x="734" y="404" width="144" height="42" rx="8" fill="#0F172A" stroke="#F59E0B" stroke-width="1.5" />
+    <text x="752" y="431">storage/s3</text>
+
+    <rect x="892" y="404" width="240" height="42" rx="8" fill="#0F172A" stroke="#F59E0B" stroke-width="1.5" />
+    <text x="914" y="431">nats · prometheus</text>
+  </g>
+</svg>
