@@ -3,6 +3,7 @@ package openapi
 import (
 	"context"
 
+	"github.com/duxweb/runa/config"
 	"github.com/duxweb/runa/provider"
 	"github.com/duxweb/runa/route"
 )
@@ -41,8 +42,9 @@ func (item providerItem) Register(ctx provider.Context) error {
 	if err != nil {
 		return err
 	}
+	store, _ := provider.Invoke[*config.Store](ctx)
 	for _, doc := range item.docs {
-		item.registry.MountConfig(registry, doc)
+		item.registry.MountConfig(registry, applyStoreConfig(doc, store))
 	}
 	return ctx.RegisterCommand(ExportCommand(item.registry, registry))
 }

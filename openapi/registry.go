@@ -97,8 +97,12 @@ func (registry *Registry) MountConfig(routes *route.Registry, config Config) Con
 }
 
 func (registry *Registry) mountConfig(routes *route.Registry, config Config) Config {
+	if config.Disabled {
+		return config
+	}
+	middlewares := config.effectiveMiddlewares()
 	if config.JSONPath != "" {
-		routes.Get(config.JSONPath, func(ctx *route.Context) error {
+		item := routes.Get(config.JSONPath, func(ctx *route.Context) error {
 			current, ok := registry.Config(config.Name)
 			if !ok || current.JSONPath != ctx.Request().URL.Path {
 				return ctx.Error(404, "OpenAPI document not found")
@@ -112,9 +116,12 @@ func (registry *Registry) mountConfig(routes *route.Registry, config Config) Con
 			}
 			return ctx.Blob(core.MIMEApplicationJSON, body)
 		}).SkipDoc()
+		if len(middlewares) > 0 {
+			item.Use(middlewares...)
+		}
 	}
 	if config.UIPath != "" {
-		routes.Get(config.UIPath, func(ctx *route.Context) error {
+		item := routes.Get(config.UIPath, func(ctx *route.Context) error {
 			current, ok := registry.Config(config.Name)
 			if !ok || current.UIPath != ctx.Request().URL.Path {
 				return ctx.Error(404, "OpenAPI UI not found")
@@ -124,6 +131,9 @@ func (registry *Registry) mountConfig(routes *route.Registry, config Config) Con
 			}
 			return ctx.HTML(current.Viewer.HTML(current, current.JSONPath))
 		}).SkipDoc()
+		if len(middlewares) > 0 {
+			item.Use(middlewares...)
+		}
 	}
 	return config
 }
