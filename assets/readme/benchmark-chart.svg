@@ -37,95 +37,95 @@
   <!-- Left Panel: ParamRoute -->
   <rect x="36" y="84" width="552" height="314" rx="10" fill="#0B1222" stroke="#1E293B" stroke-width="1.5"/>
   <text x="56" y="112" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="700">ParamRoute  GET /api/users/42/posts/99</text>
-  <text x="56" y="130" fill="#64748B" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Path param extraction + JSON response · Runa is 1.77x faster than Chi, 20.8x faster than Laravel</text>
+  <text x="56" y="130" fill="#64748B" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Path param extraction + JSON · Runa uses 144 B (ties Fiber), 1.38x faster than Chi, 23.3x faster than Laravel</text>
 
-  <!-- Left grid lines (scale: 0..1600 ns -> 0..270px; Laravel capped with break) -->
+  <!-- Left grid lines (scale: 0..600 ns -> 0..240px; Laravel capped with break) -->
   <g stroke="#1E293B" stroke-width="1" stroke-dasharray="3,3">
     <line x1="156" y1="146" x2="156" y2="378"/>
-    <line x1="246" y1="146" x2="246" y2="378"/>
-    <line x1="336" y1="146" x2="336" y2="378"/>
-    <line x1="426" y1="146" x2="426" y2="378"/>
+    <line x1="236" y1="146" x2="236" y2="378"/>
+    <line x1="316" y1="146" x2="316" y2="378"/>
+    <line x1="396" y1="146" x2="396" y2="378"/>
   </g>
 
-  <!-- Left Bars (max linear width 270px = 1600 ns; 0.16875 px/ns) -->
+  <!-- Left Bars (max linear width 240px = 600 ns; 0.40 px/ns) -->
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12">
-    <!-- Fiber: 420.0 ns -> 71px -->
+    <!-- Fiber: 258.9 ns -> 104px -->
     <text x="146" y="168" text-anchor="end" fill="#F59E0B" font-weight="600">Fiber*</text>
-    <rect x="156" y="154" width="71" height="20" rx="4" fill="url(#fiber-bar)"/>
-    <text x="235" y="168" fill="#E2E8F0">420.0 ns · 144 B</text>
+    <rect x="156" y="154" width="104" height="20" rx="4" fill="url(#fiber-bar)"/>
+    <text x="268" y="168" fill="#E2E8F0">258.9 ns · 144 B</text>
 
-    <!-- Gin: 503.6 ns -> 85px -->
-    <text x="146" y="206" text-anchor="end" fill="#CBD5E1">Gin</text>
-    <rect x="156" y="192" width="85" height="20" rx="4" fill="#64748B"/>
-    <text x="249" y="206" fill="#CBD5E1">503.6 ns · 160 B</text>
+    <!-- Echo: 291.8 ns -> 117px -->
+    <text x="146" y="206" text-anchor="end" fill="#CBD5E1">Echo</text>
+    <rect x="156" y="192" width="117" height="20" rx="4" fill="#64748B"/>
+    <text x="281" y="206" fill="#CBD5E1">291.8 ns · 160 B</text>
 
-    <!-- Echo: 526.6 ns -> 89px -->
-    <text x="146" y="244" text-anchor="end" fill="#CBD5E1">Echo</text>
-    <rect x="156" y="230" width="89" height="20" rx="4" fill="#64748B"/>
-    <text x="253" y="244" fill="#CBD5E1">526.6 ns · 160 B</text>
+    <!-- Gin: 307.1 ns -> 123px -->
+    <text x="146" y="244" text-anchor="end" fill="#CBD5E1">Gin</text>
+    <rect x="156" y="230" width="123" height="20" rx="4" fill="#64748B"/>
+    <text x="287" y="244" fill="#CBD5E1">307.1 ns · 160 B</text>
 
-    <!-- Runa: 756.9 ns -> 128px -->
+    <!-- Runa: 367.5 ns -> 147px -->
     <text x="146" y="282" text-anchor="end" fill="#22D3EE" font-weight="700">Runa</text>
-    <rect x="156" y="268" width="128" height="20" rx="4" fill="url(#runa-bar)"/>
-    <text x="292" y="282" fill="#22D3EE" font-weight="700">756.9 ns · 906 B</text>
+    <rect x="156" y="268" width="147" height="20" rx="4" fill="url(#runa-bar)"/>
+    <text x="311" y="282" fill="#22D3EE" font-weight="700">367.5 ns · 144 B</text>
 
-    <!-- Chi: 1340.0 ns -> 226px -->
+    <!-- Chi: 501.8 ns -> 201px -->
     <text x="146" y="320" text-anchor="end" fill="#CBD5E1">Chi</text>
-    <rect x="156" y="306" width="226" height="20" rx="4" fill="#64748B"/>
-    <text x="390" y="320" fill="#CBD5E1">1,340 ns · 817 B</text>
+    <rect x="156" y="306" width="201" height="20" rx="4" fill="#64748B"/>
+    <text x="365" y="320" fill="#CBD5E1">501.8 ns · 817 B</text>
 
-    <!-- Laravel: 15762 ns -> capped 268px with scale-break -->
+    <!-- Laravel: 8363 ns -> capped 268px with scale-break -->
     <text x="146" y="358" text-anchor="end" fill="#94A3B8">Laravel</text>
     <rect x="156" y="344" width="268" height="20" rx="4" fill="#475569"/>
     <path d="M398 342 L392 366 M405 342 L399 366" stroke="#0B1222" stroke-width="2.5"/>
-    <text x="432" y="358" fill="#F59E0B" font-weight="600">15,762 ns · 5.6 KB</text>
+    <text x="432" y="358" fill="#F59E0B" font-weight="600">8,363 ns · 5.6 KB</text>
   </g>
 
   <!-- Right Panel: StaticJSON -->
   <rect x="612" y="84" width="552" height="314" rx="10" fill="#0B1222" stroke="#1E293B" stroke-width="1.5"/>
   <text x="632" y="112" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="700">StaticJSON  GET /api/ping</text>
-  <text x="632" y="130" fill="#64748B" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Static route + JSON serialization · Runa is 8.7x faster &amp; 7.3x less memory than Laravel</text>
+  <text x="632" y="130" fill="#64748B" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">#1 net/http router · Runa beats Echo, Gin &amp; Chi with lowest memory of all 6 (24 B / 1 alloc)</text>
 
-  <!-- Right grid lines (scale: 0..1200 ns -> 0..270px; Laravel capped with break) -->
+  <!-- Right grid lines (scale: 0..400 ns -> 0..240px; Laravel capped with break) -->
   <g stroke="#1E293B" stroke-width="1" stroke-dasharray="3,3">
     <line x1="732" y1="146" x2="732" y2="378"/>
-    <line x1="822" y1="146" x2="822" y2="378"/>
-    <line x1="912" y1="146" x2="912" y2="378"/>
-    <line x1="1002" y1="146" x2="1002" y2="378"/>
+    <line x1="812" y1="146" x2="812" y2="378"/>
+    <line x1="892" y1="146" x2="892" y2="378"/>
+    <line x1="972" y1="146" x2="972" y2="378"/>
   </g>
 
-  <!-- Right Bars (max linear width 270px = 1200 ns; 0.225 px/ns) -->
+  <!-- Right Bars (max linear width 240px = 400 ns; 0.60 px/ns) -->
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12">
-    <!-- Fiber: 176.4 ns -> 40px -->
+    <!-- Fiber: 166.6 ns -> 100px -->
     <text x="722" y="168" text-anchor="end" fill="#F59E0B" font-weight="600">Fiber*</text>
-    <rect x="732" y="154" width="40" height="20" rx="4" fill="url(#fiber-bar)"/>
-    <text x="780" y="168" fill="#E2E8F0">176.4 ns · 56 B</text>
+    <rect x="732" y="154" width="100" height="20" rx="4" fill="url(#fiber-bar)"/>
+    <text x="840" y="168" fill="#E2E8F0">166.6 ns · 56 B</text>
 
-    <!-- Echo: 233.3 ns -> 52px -->
-    <text x="722" y="206" text-anchor="end" fill="#CBD5E1">Echo</text>
-    <rect x="732" y="192" width="52" height="20" rx="4" fill="#64748B"/>
-    <text x="792" y="206" fill="#CBD5E1">233.3 ns · 88 B</text>
+    <!-- Runa: 178.6 ns -> 107px -->
+    <text x="722" y="206" text-anchor="end" fill="#22D3EE" font-weight="700">Runa</text>
+    <rect x="732" y="192" width="107" height="20" rx="4" fill="url(#runa-bar)"/>
+    <text x="847" y="206" fill="#22D3EE" font-weight="700">178.6 ns · 24 B</text>
 
-    <!-- Gin: 254.1 ns -> 57px -->
-    <text x="722" y="244" text-anchor="end" fill="#CBD5E1">Gin</text>
-    <rect x="732" y="230" width="57" height="20" rx="4" fill="#64748B"/>
-    <text x="797" y="244" fill="#CBD5E1">254.1 ns · 72 B</text>
+    <!-- Echo: 216.8 ns -> 130px -->
+    <text x="722" y="244" text-anchor="end" fill="#CBD5E1">Echo</text>
+    <rect x="732" y="230" width="130" height="20" rx="4" fill="#64748B"/>
+    <text x="870" y="244" fill="#CBD5E1">216.8 ns · 88 B</text>
 
-    <!-- Chi: 310.2 ns -> 70px -->
-    <text x="722" y="282" text-anchor="end" fill="#CBD5E1">Chi</text>
-    <rect x="732" y="268" width="70" height="20" rx="4" fill="#64748B"/>
-    <text x="810" y="282" fill="#CBD5E1">310.2 ns · 408 B</text>
+    <!-- Gin: 234.4 ns -> 141px -->
+    <text x="722" y="282" text-anchor="end" fill="#CBD5E1">Gin</text>
+    <rect x="732" y="268" width="141" height="20" rx="4" fill="#64748B"/>
+    <text x="881" y="282" fill="#CBD5E1">234.4 ns · 72 B</text>
 
-    <!-- Runa: 992.6 ns -> 223px -->
-    <text x="722" y="320" text-anchor="end" fill="#22D3EE" font-weight="700">Runa</text>
-    <rect x="732" y="306" width="223" height="20" rx="4" fill="url(#runa-bar)"/>
-    <text x="963" y="320" fill="#22D3EE" font-weight="700">992.6 ns · 753 B</text>
+    <!-- Chi: 286.0 ns -> 172px -->
+    <text x="722" y="320" text-anchor="end" fill="#CBD5E1">Chi</text>
+    <rect x="732" y="306" width="172" height="20" rx="4" fill="#64748B"/>
+    <text x="912" y="320" fill="#CBD5E1">286.0 ns · 408 B</text>
 
-    <!-- Laravel: 8609 ns -> capped 268px with scale-break -->
+    <!-- Laravel: 7751 ns -> capped 268px with scale-break -->
     <text x="722" y="358" text-anchor="end" fill="#94A3B8">Laravel</text>
     <rect x="732" y="344" width="268" height="20" rx="4" fill="#475569"/>
     <path d="M974 342 L968 366 M981 342 L975 366" stroke="#0B1222" stroke-width="2.5"/>
-    <text x="1008" y="358" fill="#F59E0B" font-weight="600">8,609 ns · 5.5 KB</text>
+    <text x="1008" y="358" fill="#F59E0B" font-weight="600">7,751 ns · 5.5 KB</text>
   </g>
 
   <!-- Footer -->

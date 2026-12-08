@@ -26,63 +26,72 @@ Runa 的微内核与 `route` 传输层会持续与 5 个主流 Go HTTP 路由 / 
 > - **Fiber** 基于 `valyala/fasthttp`（`fasthttp.RequestCtx`）而非标准库 `net/http`，横向阅读时请注意底层传输差异。
 > - **Laravel for Go**（`v0.2.0`）配置了 `APP_URL=http://example.com`、请求头 `Host: example.com` 以及 `Routes.Bare`（跳过 Web Session/CSRF 中间件），确保聚焦于纯路由与 JSON 响应开销。
 
-### `BenchmarkStaticJSON`（`GET /api/ping`）
+### 静态路由 StaticJSON
+
+`GET /api/ping` 返回 `200 OK` JSON。
 
 | 框架 | 延迟 (`ns/op`) | 内存 (`B/op`) | 分配次数 (`allocs/op`) | 传输层 |
 | :--- | ---: | ---: | ---: | :--- |
-| **Fiber** (`v2.52.16`) | 176.4 | 56 | 2 | `fasthttp` |
-| **Echo** (`v4.16.6`) | 233.3 | 88 | 3 | `net/http` |
-| **Gin** (`v1.12.0`) | 254.1 | 72 | 3 | `net/http` |
-| **Chi** (`v5.5.0`) | 310.2 | 408 | 4 | `net/http` |
-| **Runa** (`route`) | **992.6** | **753** | **8** | `net/http` |
-| **Laravel for Go** (`v0.2.0`) | 8,609.0 | 5,498 | 79 | `net/http` |
+| **Fiber** (`v2.52.16`) | 166.6 | 56 | 2 | `fasthttp` |
+| **Runa** (`route`) | **178.6** | **24** | **1** | `net/http` |
+| **Echo** (`v4.16.6`) | 216.8 | 88 | 3 | `net/http` |
+| **Gin** (`v1.12.0`) | 234.4 | 72 | 3 | `net/http` |
+| **Chi** (`v5.5.0`) | 286.0 | 408 | 4 | `net/http` |
+| **Laravel for Go** (`v0.2.0`) | 7,751.0 | 5,497 | 79 | `net/http` |
 
-### `BenchmarkParamRoute`（`GET /api/users/42/posts/99`）
+### 参数路由 ParamRoute
 
-| 框架 | 延迟 (`ns/op`) | 内存 (`B/op`) | 分配次数 (`allocs/op`) | 传输层 |
-| :--- | ---: | ---: | ---: | :--- |
-| **Fiber** (`v2.52.16`) | 420.0 | 144 | 3 | `fasthttp` |
-| **Gin** (`v1.12.0`) | 503.6 | 160 | 4 | `net/http` |
-| **Echo** (`v4.16.6`) | 526.6 | 160 | 4 | `net/http` |
-| **Runa** (`route`) | **756.9** | **906** | **13** | `net/http` |
-| **Chi** (`v5.5.0`) | 1,340.0 | 817 | 7 | `net/http` |
-| **Laravel for Go** (`v0.2.0`) | 15,762.0 | 5,622 | 82 | `net/http` |
-
-### `BenchmarkMiddlewareChain`（2 个中间件 + JSON）
+`GET /api/users/42/posts/99` 提取 `id` 与 `postID`。
 
 | 框架 | 延迟 (`ns/op`) | 内存 (`B/op`) | 分配次数 (`allocs/op`) | 传输层 |
 | :--- | ---: | ---: | ---: | :--- |
-| **Fiber** (`v2.52.16`) | 393.3 | 192 | 4 | `fasthttp` |
-| **Echo** (`v4.16.6`) | 927.7 | 593 | 10 | `net/http` |
-| **Gin** (`v1.12.0`) | 1,140.0 | 561 | 8 | `net/http` |
-| **Chi** (`v5.5.0`) | 1,531.0 | 1,250 | 14 | `net/http` |
-| **Runa** (`route`) | **1,948.0** | **1,226** | **13** | `net/http` |
-| **Laravel for Go** (`v0.2.0`) | 8,179.0 | 6,018 | 86 | `net/http` |
+| **Fiber** (`v2.52.16`) | 258.9 | 144 | 3 | `fasthttp` |
+| **Echo** (`v4.16.6`) | 291.8 | 160 | 4 | `net/http` |
+| **Gin** (`v1.12.0`) | 307.1 | 160 | 4 | `net/http` |
+| **Runa** (`route`) | **367.5** | **144** | **4** | `net/http` |
+| **Chi** (`v5.5.0`) | 501.8 | 817 | 7 | `net/http` |
+| **Laravel for Go** (`v0.2.0`) | 8,363.0 | 5,625 | 82 | `net/http` |
 
-### `BenchmarkNotFound404`（`GET /api/does-not-exist`）
+### 中间件链 MiddlewareChain
+
+`GET /api/mw/ping` 经过 2 个中间件 + JSON。
 
 | 框架 | 延迟 (`ns/op`) | 内存 (`B/op`) | 分配次数 (`allocs/op`) | 传输层 |
 | :--- | ---: | ---: | ---: | :--- |
-| **Gin** (`v1.12.0`) | 57.1 | 0 | 0 | `net/http` |
-| **Fiber** (`v2.52.16`) | 240.2 | 64 | 3 | `fasthttp` |
-| **Chi** (`v5.5.0`) | 244.1 | 416 | 5 | `net/http` |
-| **Echo** (`v4.16.6`) | 509.5 | 472 | 9 | `net/http` |
-| **Runa** (`route`) | **892.0** | **1,032** | **24** | `net/http` |
-| **Laravel for Go** (`v0.2.0`) | 11,127.0 | 15,282 | 141 | `net/http` |
+| **Runa** (`route`) | **294.9** | **176** | **5** | `net/http` |
+| **Echo** (`v4.16.6`) | 447.6 | 593 | 10 | `net/http` |
+| **Fiber** (`v2.52.16`) | 449.8 | 192 | 4 | `fasthttp` |
+| **Gin** (`v1.12.0`) | 458.6 | 561 | 8 | `net/http` |
+| **Chi** (`v5.5.0`) | 730.6 | 1,250 | 14 | `net/http` |
+| **Laravel for Go** (`v0.2.0`) | 8,178.0 | 6,017 | 86 | `net/http` |
+
+### 404 路由 NotFound404
+
+`GET /api/does-not-exist` 返回 `404 Not Found`。
+
+| 框架 | 延迟 (`ns/op`) | 内存 (`B/op`) | 分配次数 (`allocs/op`) | 传输层 |
+| :--- | ---: | ---: | ---: | :--- |
+| **Gin** (`v1.12.0`) | 64.3 | 0 | 0 | `net/http` |
+| **Chi** (`v5.5.0`) | 221.8 | 416 | 5 | `net/http` |
+| **Fiber** (`v2.52.16`) | 227.2 | 64 | 3 | `fasthttp` |
+| **Echo** (`v4.16.6`) | 424.1 | 472 | 9 | `net/http` |
+| **Runa** (`route`) | **543.3** | **296** | **16** | `net/http` |
+| **Laravel for Go** (`v0.2.0`) | 9,922.0 | 15,286 | 141 | `net/http` |
 
 ### 关键结论
 
-- 在参数路由场景（`GET /api/users/{id}/posts/{postID}`）下，**Runa（`756.9 ns/op`）比 Chi（`1,340.0 ns/op`）快 1.77 倍**，同时内置类型化上下文、缓冲 JSON/XML 编码与统一错误/信封处理管线。
-- 对比全栈 Go 框架 **Laravel for Go `v0.2.0`**，Runa 在 4 个场景下均**快 4.2x–20.8x**，单请求内存分配**低 4.9x–14.8x**。
+- 在静态 JSON 路由（`GET /api/ping`）下，**Runa（`178.6 ns/op · 24 B/op · 1 alloc`）排名 `net/http` 第一**——全面领先 Echo（`216.8 ns`）、Gin（`234.4 ns`）与 Chi（`286.0 ns`），且内存与分配次数为 6 个框架最低（低于 Fiber 的 `56 B / 2 allocs`）。
+- 在中间件链场景（`GET /api/mw/ping`）下，**Runa（`294.9 ns/op · 176 B/op`）全场第一**——超过 Echo（`447.6 ns`）、Fiber（`449.8 ns`）与 Gin（`458.6 ns`）。
+- 在参数路由场景（`GET /api/users/{id}/posts/{postID}`）下，**Runa（`367.5 ns/op · 144 B/op`）内存追平 Fiber、低于 Gin/Echo（`160 B/op`）**，比 Chi 快 **1.37 倍**、比 Laravel for Go 快 **22.8 倍**。
 
 ## Runa 核心微基准
 
 | 基准项 | 延迟 (`ns/op`) | 内存 (`B/op`) | 分配次数 (`allocs/op`) | 说明 |
 | :--- | ---: | ---: | ---: | :--- |
-| `RegistryServerParallel` | **428.3** | 1,136 | 13 | 并发 HTTP 注册表服务 |
-| `RouteDispatch` | **646.3** | 1,232 | 16 | 端到端路由分发 |
-| `RouteInputBind` | **904.8** | 1,680 | 23 | 结构化入参绑定与解码 |
-| `Route4xxError` | **20.80** | 96 | 1 | 4xx 错误快路径 |
+| `RegistryServerParallel` | **163.3** | 56 | 3 | 并发 HTTP 注册表服务 |
+| `RouteDispatch` | **289.5** | 120 | 4 | 端到端路由分发 |
+| `RouteInputBind` | **579.2** | 632 | 15 | 结构化入参绑定与解码 |
+| `Route4xxError` | **19.11** | 96 | 1 | 4xx 错误快路径 |
 | `CastPrimitives/IntFromString` | **6.07** | **0** | **0** | 零分配基础类型转换 |
 | `ValidateRegex` | **632.0** | 1,416 | 19 | 缓存正则校验 |
 | `EventEmit` | **259.2** | 432 | 7 | 同步事件派发 |

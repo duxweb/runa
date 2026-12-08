@@ -23,12 +23,16 @@ import (
 
 // Context is Runa's HTTP request context.
 type Context struct {
-	writer  http.ResponseWriter
-	request *http.Request
-	route   *Route
-	params  map[string]string
-	scope   *scope.Scope
-	status  int
+	writer   http.ResponseWriter
+	recorder StatusRecorder
+	request  *http.Request
+	reqCtx   context.Context
+	reqCtxDirty bool
+	route       *Route
+	params      map[string]string
+	scope       *scope.Scope
+	requestID   string
+	status      int
 
 	lang           string
 	defaultLang    string
@@ -44,6 +48,80 @@ type Context struct {
 	queryParsed    bool
 }
 
+var contextPool = sync.Pool{
+	New: func() any {
+		return &Context{}
+	},
+}
+
+func acquireContext(writer http.ResponseWriter, request *http.Request, r *Route) *Context {
+	ctx := contextPool.Get().(*Context)
+	ctx.recorder.writer = writer
+	ctx.recorder.status = 0
+	ctx.writer = &ctx.recorder
+	ctx.request = request
+	if request != nil {
+		ctx.reqCtx = request.Context()
+	}
+	ctx.route = r
+	return ctx
+}
+
+func releaseContext(ctx *Context) {
+	if ctx.scope != nil {
+		_ = ctx.scope.Close()
+	}
+	*ctx = Context{}
+	contextPool.Put(ctx)
+}
+
+func (ctx *Context) ensureScope() *scope.Scope {
+	if ctx.scope != nil {
+		return ctx.scope
+	}
+	baseCtx := ctx.reqCtx
+	if baseCtx == nil && ctx.request != nil {
+		baseCtx = ctx.request.Context()
+	}
+	currentScope := scope.New(baseCtx, scope.HTTP)
+	if baseCtx != nil {
+		if previous := scope.FromContext(baseCtx); previous != nil && previous != currentScope {
+			for key, value := range previous.Locals() {
+				currentScope.Set(key, value)
+			}
+		}
+	}
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	wrapped := scope.WithContext(baseCtx, currentScope)
+	ctx.reqCtx = wrapped
+	ctx.reqCtxDirty = true
+	currentScope.SetContext(wrapped)
+	if ctx.request != nil && len(ctx.request.Header) > 0 {
+		if vals := ctx.request.Header["X-Request-Id"]; len(vals) > 0 && vals[0] != "" && currentScope.Get("trace_id") == nil {
+			currentScope.Set("trace_id", vals[0])
+		}
+	}
+	if ctx.lang != "" {
+		currentScope.Set("language", ctx.lang)
+	}
+	if ctx.requestID != "" && currentScope.Get(LocalRequestID) == nil {
+		currentScope.Set(LocalRequestID, ctx.requestID)
+	}
+	ctx.scope = currentScope
+	return currentScope
+}
+
+// SetRequestID sets the current request ID without forcing eager scope allocation.
+func (ctx *Context) SetRequestID(id string) *Context {
+	ctx.requestID = id
+	if ctx.scope != nil {
+		ctx.scope.Set(LocalRequestID, id)
+	}
+	return ctx
+}
+
 // NewContext creates a route context.
 func NewContext(writer http.ResponseWriter, request *http.Request, route *Route, params map[string]string, requestScope ...*scope.Scope) *Context {
 	currentScope := firstScope(requestScope...)
@@ -55,11 +133,13 @@ func NewContext(writer http.ResponseWriter, request *http.Request, route *Route,
 			currentScope.Set(key, value)
 		}
 	}
-	request = request.WithContext(scope.WithContext(request.Context(), currentScope))
-	currentScope.SetContext(request.Context())
+	reqCtx := scope.WithContext(request.Context(), currentScope)
+	request = request.WithContext(reqCtx)
+	currentScope.SetContext(reqCtx)
 	return &Context{
 		writer:  writer,
 		request: request,
+		reqCtx:  reqCtx,
 		route:   route,
 		params:  params,
 		scope:   currentScope,
@@ -67,7 +147,13 @@ func NewContext(writer http.ResponseWriter, request *http.Request, route *Route,
 }
 
 // Request returns the underlying request.
-func (ctx *Context) Request() *http.Request { return ctx.request }
+func (ctx *Context) Request() *http.Request {
+	if ctx.reqCtxDirty && ctx.request != nil && ctx.reqCtx != nil {
+		ctx.request = ctx.request.WithContext(ctx.reqCtx)
+		ctx.reqCtxDirty = false
+	}
+	return ctx.request
+}
 
 // Body reads the request body and restores it for later reads.
 func (ctx *Context) Body() ([]byte, error) {
@@ -84,6 +170,9 @@ func (ctx *Context) Body() ([]byte, error) {
 
 // Context returns the request context.
 func (ctx *Context) Context() context.Context {
+	if ctx.reqCtx != nil {
+		return ctx.reqCtx
+	}
 	if ctx.request == nil {
 		return context.Background()
 	}
@@ -95,7 +184,8 @@ func (ctx *Context) SetContext(value context.Context) *Context {
 	if value == nil || ctx.request == nil {
 		return ctx
 	}
-	ctx.request = ctx.request.WithContext(value)
+	ctx.reqCtx = value
+	ctx.reqCtxDirty = true
 	if ctx.scope != nil {
 		ctx.scope.SetContext(value)
 	}
@@ -117,11 +207,13 @@ func (ctx *Context) Meta[T any](key string, fallback ...T) T {
 }
 
 // Scope returns the request scope.
-func (ctx *Context) Scope() *scope.Scope { return ctx.scope }
+func (ctx *Context) Scope() *scope.Scope { return ctx.ensureScope() }
 
 // Clone returns a shallow copy of the context bound to a new response writer, request, and isolated scope.
 func (ctx *Context) Clone(writer http.ResponseWriter, request *http.Request, childScope *scope.Scope) *Context {
 	cloned := *ctx
+	cloned.recorder = StatusRecorder{}
+	cloned.reqCtxDirty = false
 	if childScope == nil {
 		var baseCtx context.Context
 		if request != nil {
@@ -139,8 +231,12 @@ func (ctx *Context) Clone(writer http.ResponseWriter, request *http.Request, chi
 		}
 	}
 	if request != nil {
-		request = request.WithContext(scope.WithContext(request.Context(), childScope))
-		childScope.SetContext(request.Context())
+		reqCtx := scope.WithContext(request.Context(), childScope)
+		request = request.WithContext(reqCtx)
+		childScope.SetContext(reqCtx)
+		cloned.reqCtx = reqCtx
+	} else {
+		cloned.reqCtx = nil
 	}
 	cloned.writer = writer
 	cloned.request = request
@@ -180,6 +276,17 @@ func (ctx *Context) AddSaver(save func(context.Context) error) {
 func (ctx *Context) Param[T any](name string, fallback ...T) T {
 	if ctx == nil {
 		return core.Cast[T](nil, fallback...)
+	}
+	if ctx.params != nil || ctx.request != nil {
+		var zero T
+		if ptr, ok := any(&zero).(*string); ok {
+			if ctx.params != nil {
+				*ptr = ctx.params[name]
+			} else {
+				*ptr = ctx.request.PathValue(name)
+			}
+			return zero
+		}
 	}
 	if ctx.params != nil {
 		return core.Cast[T](ctx.params[name], fallback...)
@@ -324,10 +431,11 @@ func captureFrames(skip int) []runtime.Frame {
 
 // Locals gets or sets request-local data.
 func (ctx *Context) Locals(key string, value ...any) any {
+	s := ctx.ensureScope()
 	if len(value) > 0 {
-		ctx.scope.Set(key, value[0])
+		s.Set(key, value[0])
 	}
-	return ctx.scope.Get(key)
+	return s.Get(key)
 }
 
 // Status sets the response status for the next response write.
@@ -470,6 +578,42 @@ func putResponseBuf(buf *bytes.Buffer) {
 	responseBufPool.Put(buf)
 }
 
+type pooledJSONBuf struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var jsonBufPool = sync.Pool{
+	New: func() any {
+		item := &pooledJSONBuf{}
+		item.buf.Grow(512)
+		item.enc = json.NewEncoder(&item.buf)
+		return item
+	},
+}
+
+func getJSONBuf() *pooledJSONBuf {
+	item := jsonBufPool.Get().(*pooledJSONBuf)
+	item.buf.Reset()
+	return item
+}
+
+func putJSONBuf(item *pooledJSONBuf) {
+	if item.buf.Cap() > 64*1024 {
+		return
+	}
+	item.buf.Reset()
+	jsonBufPool.Put(item)
+}
+
+var (
+	mimeJSONHeader = []string{core.MIMEApplicationJSON}[:1:1]
+	mimeTextHeader = []string{core.MIMETextPlain}[:1:1]
+	mimeHTMLHeader = []string{core.MIMETextHTML}[:1:1]
+	mimeXMLHeader  = []string{core.MIMEApplicationXML}[:1:1]
+	mimeBinHeader  = []string{core.MIMEOctetStream}[:1:1]
+)
+
 // JSON writes a JSON response using the pending status.
 func (ctx *Context) JSON(body any) error {
 	if ctx.route != nil && !ctx.route.RawResponse && ctx.route.EnvelopeDef != nil {
@@ -479,17 +623,20 @@ func (ctx *Context) JSON(body any) error {
 		}
 		body = wrapped
 	}
-	buf := getResponseBuf()
-	defer putResponseBuf(buf)
-	if err := json.NewEncoder(buf).Encode(body); err != nil {
+	item := getJSONBuf()
+	if err := item.enc.Encode(body); err != nil {
 		return err
 	}
-	if err := ctx.saveSessions(); err != nil {
-		return err
+	if len(ctx.savers) > 0 {
+		if err := ctx.saveSessions(); err != nil {
+			putJSONBuf(item)
+			return err
+		}
 	}
 	ctx.ensureContentType(core.MIMEApplicationJSON)
 	ctx.writer.WriteHeader(ctx.StatusCode(http.StatusOK))
-	_, err := ctx.writer.Write(buf.Bytes())
+	_, err := ctx.writer.Write(item.buf.Bytes())
+	putJSONBuf(item)
 	return err
 }
 
@@ -561,10 +708,27 @@ func (ctx *Context) saveSessions() error {
 }
 
 func (ctx *Context) ensureContentType(contentType string) {
-	if ctx.writer.Header().Get("Content-Type") != "" || contentType == "" {
+	if contentType == "" {
 		return
 	}
-	ctx.Type(contentType)
+	h := ctx.writer.Header()
+	if len(h["Content-Type"]) > 0 && h["Content-Type"][0] != "" {
+		return
+	}
+	switch contentType {
+	case core.MIMEApplicationJSON:
+		h["Content-Type"] = mimeJSONHeader
+	case core.MIMETextPlain:
+		h["Content-Type"] = mimeTextHeader
+	case core.MIMETextHTML:
+		h["Content-Type"] = mimeHTMLHeader
+	case core.MIMEApplicationXML:
+		h["Content-Type"] = mimeXMLHeader
+	case core.MIMEOctetStream:
+		h["Content-Type"] = mimeBinHeader
+	default:
+		ctx.Type(contentType)
+	}
 }
 
 func resolveContentType(contentType string) string {

@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/duxweb/runa/config"
-	"github.com/duxweb/runa/scope"
 )
 
 func buildRuntime(registry *Registry) (http.Handler, error) {
@@ -29,6 +28,12 @@ func buildRuntimeFor(registry *Registry, routes []*Route) (http.Handler, error) 
 	appServicesByType := registry.servicesByTypeSnapshot()
 	serviceCache := &sync.Map{}
 	hasFallback := false
+	hasHostRoutes := false
+	staticGet := make(map[string]http.HandlerFunc)
+	staticPost := make(map[string]http.HandlerFunc)
+	staticPut := make(map[string]http.HandlerFunc)
+	staticDelete := make(map[string]http.HandlerFunc)
+	staticPatch := make(map[string]http.HandlerFunc)
 	methodsByPath := make(map[string]map[string]bool, len(routes))
 	registeredMethods := make(map[string]bool, 8)
 	hasWildcards := false
@@ -42,6 +47,9 @@ func buildRuntimeFor(registry *Registry, routes []*Route) (http.Handler, error) 
 		}
 		if route.EnvelopeDef == nil && !route.RawResponse {
 			route.EnvelopeDef = appEnvelope
+		}
+		if !strings.HasPrefix(route.Path, "/") {
+			hasHostRoutes = true
 		}
 		if strings.Contains(route.Path, "{") {
 			hasWildcards = true
@@ -63,22 +71,20 @@ func buildRuntimeFor(registry *Registry, routes []*Route) (http.Handler, error) 
 		compiled := route.compile()
 		pipeline := route.errorPipeline(appPipeline)
 		handler := func(writer http.ResponseWriter, request *http.Request) {
-			requestScope := scope.New(request.Context(), scope.HTTP)
-			defer requestScope.Close()
-			recorder := NewStatusRecorder(writer)
-			ctx := NewContext(recorder, request, route, nil, requestScope)
+			ctx := acquireContext(writer, request, route)
 			injectContext(ctx, appLang, appTranslator, appConfig, appServices, appServicesByType, serviceCache)
 			defer func() {
 				if value := recover(); value != nil {
-					if recorder.Written() {
+					if ctx.recorder.Written() {
 						logServerError(ctx, newPanicError(value))
-						return
+					} else {
+						_ = pipeline.Handle(ctx, newPanicError(value))
 					}
-					_ = pipeline.Handle(ctx, newPanicError(value))
 				}
+				releaseContext(ctx)
 			}()
 			if err := compiled(ctx); err != nil {
-				if recorder.Written() {
+				if ctx.recorder.Written() {
 					logServerError(ctx, err)
 					return
 				}
@@ -94,6 +100,27 @@ func buildRuntimeFor(registry *Registry, routes []*Route) (http.Handler, error) 
 		if err := handle(target, route.Method+" "+route.Path, handler); err != nil {
 			return nil, err
 		}
+		if !route.FallbackRoute && strings.HasPrefix(route.Path, "/") && !strings.ContainsAny(route.Path, "{}") && (route.Path == "/" || !strings.HasSuffix(route.Path, "/")) {
+			switch route.Method {
+			case http.MethodGet:
+				staticGet[route.Path] = handler
+			case http.MethodPost:
+				staticPost[route.Path] = handler
+			case http.MethodPut:
+				staticPut[route.Path] = handler
+			case http.MethodDelete:
+				staticDelete[route.Path] = handler
+			case http.MethodPatch:
+				staticPatch[route.Path] = handler
+			}
+		}
+	}
+	if hasHostRoutes {
+		staticGet = nil
+		staticPost = nil
+		staticPut = nil
+		staticDelete = nil
+		staticPatch = nil
 	}
 
 	pathIndex, allowByPath, pathIndexConflict := buildMethodIndex(methodsByPath, registeredMethods, hasWildcards, mux, fallback, hasFallback)
@@ -101,6 +128,11 @@ func buildRuntimeFor(registry *Registry, routes []*Route) (http.Handler, error) 
 		mux:               mux,
 		fallback:          fallback,
 		hasFallback:       hasFallback,
+		staticGet:         staticGet,
+		staticPost:        staticPost,
+		staticPut:         staticPut,
+		staticDelete:      staticDelete,
+		staticPatch:       staticPatch,
 		pathIndex:         pathIndex,
 		allowByPath:       allowByPath,
 		pathIndexConflict: pathIndexConflict,
@@ -218,6 +250,11 @@ type muxHandler struct {
 	mux               *http.ServeMux
 	fallback          *http.ServeMux
 	hasFallback       bool
+	staticGet         map[string]http.HandlerFunc
+	staticPost        map[string]http.HandlerFunc
+	staticPut         map[string]http.HandlerFunc
+	staticDelete      map[string]http.HandlerFunc
+	staticPatch       map[string]http.HandlerFunc
 	pathIndex         *http.ServeMux
 	allowByPath       map[string]string
 	pathIndexConflict bool
@@ -232,20 +269,47 @@ type muxHandler struct {
 }
 
 func (handler *muxHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	switch request.Method {
+	case http.MethodGet:
+		if h := handler.staticGet[request.URL.Path]; h != nil {
+			h(writer, request)
+			return
+		}
+	case http.MethodPost:
+		if h := handler.staticPost[request.URL.Path]; h != nil {
+			h(writer, request)
+			return
+		}
+	case http.MethodPut:
+		if h := handler.staticPut[request.URL.Path]; h != nil {
+			h(writer, request)
+			return
+		}
+	case http.MethodDelete:
+		if h := handler.staticDelete[request.URL.Path]; h != nil {
+			h(writer, request)
+			return
+		}
+	case http.MethodPatch:
+		if h := handler.staticPatch[request.URL.Path]; h != nil {
+			h(writer, request)
+			return
+		}
+	}
 	handler.mux.ServeHTTP(writer, request)
 }
 
 func (handler *muxHandler) serveMiss(writer http.ResponseWriter, request *http.Request) {
-	requestScope := scope.New(request.Context(), scope.HTTP)
-	defer requestScope.Close()
-	ctx := NewContext(writer, request, nil, nil, requestScope)
+	ctx := acquireContext(writer, request, nil)
+	ctx.writer = writer
+	defer releaseContext(ctx)
 	injectContext(ctx, handler.lang, handler.translator, handler.config, handler.services, handler.servicesByType, handler.serviceCache)
 	if allow := handler.allowedMethods(request); allow != "" {
 		writer.Header().Set("Allow", allow)
-		_ = handler.pipeline.Handle(ctx, methodNotAllowedError{})
+		_ = handler.pipeline.Handle(ctx, errMethodNotAllowed)
 		return
 	}
-	_ = handler.pipeline.Handle(ctx, notFoundError{})
+	_ = handler.pipeline.Handle(ctx, errNotFound)
 }
 
 func (handler *muxHandler) allowedMethods(request *http.Request) string {
@@ -291,8 +355,13 @@ func injectContext(
 	serviceCache *sync.Map,
 ) {
 	ctx.setLangRuntime(lang, translator)
-	if reqID := ctx.request.Header.Get("X-Request-ID"); reqID != "" && ctx.scope.Get("trace_id") == nil {
-		ctx.scope.Set("trace_id", reqID)
+	if ctx.request != nil && len(ctx.request.Header) > 0 {
+		if vals := ctx.request.Header["X-Request-Id"]; len(vals) > 0 && vals[0] != "" {
+			s := ctx.ensureScope()
+			if s.Get("trace_id") == nil {
+				s.Set("trace_id", vals[0])
+			}
+		}
 	}
 	ctx.config = config
 	ctx.services = services

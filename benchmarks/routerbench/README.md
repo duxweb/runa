@@ -37,45 +37,45 @@ GOWORK=off go test -bench=. -benchmem -run '^$' -benchtime=500ms -count=5
 
 | Framework | Latency (`ns/op`) | Memory (`B/op`) | Allocations (`allocs/op`) | Transport |
 | :--- | ---: | ---: | ---: | :--- |
-| **Fiber** (`v2.52.16`) | 176.4 | 56 | 2 | `fasthttp` |
-| **Echo** (`v4.16.6`) | 233.3 | 88 | 3 | `net/http` |
-| **Gin** (`v1.12.0`) | 254.1 | 72 | 3 | `net/http` |
-| **Chi** (`v5.5.0`) | 310.2 | 408 | 4 | `net/http` |
-| **Runa** (`route`) | **992.6** | **753** | **8** | `net/http` |
-| **Laravel for Go** (`v0.2.0`) | 8,609.0 | 5,498 | 79 | `net/http` |
+| **Fiber** (`v2.52.16`) | 166.6 | 56 | 2 | `fasthttp` |
+| **Runa** (`route`) | **178.6** | **24** | **1** | `net/http` |
+| **Echo** (`v4.16.6`) | 216.8 | 88 | 3 | `net/http` |
+| **Gin** (`v1.12.0`) | 234.4 | 72 | 3 | `net/http` |
+| **Chi** (`v5.5.0`) | 286.0 | 408 | 4 | `net/http` |
+| **Laravel for Go** (`v0.2.0`) | 7,751.0 | 5,497 | 79 | `net/http` |
 
 ### `BenchmarkParamRoute` (`GET /api/users/42/posts/99`)
 
 | Framework | Latency (`ns/op`) | Memory (`B/op`) | Allocations (`allocs/op`) | Transport |
 | :--- | ---: | ---: | ---: | :--- |
-| **Fiber** (`v2.52.16`) | 420.0 | 144 | 3 | `fasthttp` |
-| **Gin** (`v1.12.0`) | 503.6 | 160 | 4 | `net/http` |
-| **Echo** (`v4.16.6`) | 526.6 | 160 | 4 | `net/http` |
-| **Runa** (`route`) | **756.9** | **906** | **13** | `net/http` |
-| **Chi** (`v5.5.0`) | 1,340.0 | 817 | 7 | `net/http` |
-| **Laravel for Go** (`v0.2.0`) | 15,762.0 | 5,622 | 82 | `net/http` |
+| **Fiber** (`v2.52.16`) | 258.9 | 144 | 3 | `fasthttp` |
+| **Echo** (`v4.16.6`) | 291.8 | 160 | 4 | `net/http` |
+| **Gin** (`v1.12.0`) | 307.1 | 160 | 4 | `net/http` |
+| **Runa** (`route`) | **367.5** | **144** | **4** | `net/http` |
+| **Chi** (`v5.5.0`) | 501.8 | 817 | 7 | `net/http` |
+| **Laravel for Go** (`v0.2.0`) | 8,363.0 | 5,625 | 82 | `net/http` |
 
 ### `BenchmarkMiddlewareChain` (2 middlewares + JSON)
 
 | Framework | Latency (`ns/op`) | Memory (`B/op`) | Allocations (`allocs/op`) | Transport |
 | :--- | ---: | ---: | ---: | :--- |
-| **Fiber** (`v2.52.16`) | 393.3 | 192 | 4 | `fasthttp` |
-| **Echo** (`v4.16.6`) | 927.7 | 593 | 10 | `net/http` |
-| **Gin** (`v1.12.0`) | 1,140.0 | 561 | 8 | `net/http` |
-| **Chi** (`v5.5.0`) | 1,531.0 | 1,250 | 14 | `net/http` |
-| **Runa** (`route`) | **1,948.0** | **1,226** | **13** | `net/http` |
-| **Laravel for Go** (`v0.2.0`) | 8,179.0 | 6,018 | 86 | `net/http` |
+| **Runa** (`route`) | **294.9** | **176** | **5** | `net/http` |
+| **Echo** (`v4.16.6`) | 447.6 | 593 | 10 | `net/http` |
+| **Fiber** (`v2.52.16`) | 449.8 | 192 | 4 | `fasthttp` |
+| **Gin** (`v1.12.0`) | 458.6 | 561 | 8 | `net/http` |
+| **Chi** (`v5.5.0`) | 730.6 | 1,250 | 14 | `net/http` |
+| **Laravel for Go** (`v0.2.0`) | 8,178.0 | 6,017 | 86 | `net/http` |
 
 ### `BenchmarkNotFound404` (`GET /api/does-not-exist`)
 
 | Framework | Latency (`ns/op`) | Memory (`B/op`) | Allocations (`allocs/op`) | Transport |
 | :--- | ---: | ---: | ---: | :--- |
-| **Gin** (`v1.12.0`) | 57.1 | 0 | 0 | `net/http` |
-| **Fiber** (`v2.52.16`) | 240.2 | 64 | 3 | `fasthttp` |
-| **Chi** (`v5.5.0`) | 244.1 | 416 | 5 | `net/http` |
-| **Echo** (`v4.16.6`) | 509.5 | 472 | 9 | `net/http` |
-| **Runa** (`route`) | **892.0** | **1,032** | **24** | `net/http` |
-| **Laravel for Go** (`v0.2.0`) | 11,127.0 | 15,282 | 141 | `net/http` |
+| **Gin** (`v1.12.0`) | 64.3 | 0 | 0 | `net/http` |
+| **Chi** (`v5.5.0`) | 221.8 | 416 | 5 | `net/http` |
+| **Fiber** (`v2.52.16`) | 227.2 | 64 | 3 | `fasthttp` |
+| **Echo** (`v4.16.6`) | 424.1 | 472 | 9 | `net/http` |
+| **Runa** (`route`) | **543.3** | **296** | **16** | `net/http` |
+| **Laravel for Go** (`v0.2.0`) | 9,922.0 | 15,286 | 141 | `net/http` |
 
 ## Reproduce
 

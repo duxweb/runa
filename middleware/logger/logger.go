@@ -33,28 +33,91 @@ type Config struct {
 	OnLogged  func(*route.Context, Entry) error
 }
 
+type fieldMask struct {
+	component bool
+	requestID bool
+	method    bool
+	path      bool
+	status    bool
+	ip        bool
+	latency   bool
+	slow      bool
+	err       bool
+	capHint   int
+}
+
+func compileFieldMask(fields []string) fieldMask {
+	if fields == nil {
+		return fieldMask{
+			component: true,
+			requestID: true,
+			method:    true,
+			path:      true,
+			status:    true,
+			ip:        true,
+			latency:   true,
+			slow:      true,
+			err:       true,
+			capHint:   9,
+		}
+	}
+	mask := fieldMask{capHint: len(fields)}
+	for _, f := range fields {
+		switch f {
+		case "component":
+			mask.component = true
+		case "request_id":
+			mask.requestID = true
+		case "method":
+			mask.method = true
+		case "path":
+			mask.path = true
+		case "status":
+			mask.status = true
+		case "ip":
+			mask.ip = true
+		case "latency_ms":
+			mask.latency = true
+		case "slow":
+			mask.slow = true
+		case "err":
+			mask.err = true
+		}
+	}
+	return mask
+}
+
 // New creates logger middleware.
 func New(configs ...Config) route.Middleware {
 	config := firstConfig(configs...)
+	mask := compileFieldMask(config.Fields)
 	return func(next route.Handler) route.Handler {
 		return func(ctx *route.Context) error {
 			if ShouldSkip(ctx, config.Next, config.SkipPaths...) {
 				return next(ctx)
 			}
+			logs := ctx.Service[*runlog.Registry]()
+			if config.OnLogged == nil && logs == nil {
+				return next(ctx)
+			}
 			start := time.Now()
 			writer := ctx.Response()
-			recorder := route.NewStatusRecorder(writer)
-			ctx.SetResponse(recorder)
-			defer ctx.SetResponse(writer)
+			recorder, reused := writer.(*route.StatusRecorder)
+			if !reused {
+				recorder = route.NewStatusRecorder(writer)
+				ctx.SetResponse(recorder)
+				defer ctx.SetResponse(writer)
+			}
 			err := next(ctx)
 			status := recorder.Status()
 			if err != nil && !recorder.Written() {
 				status = route.ErrorStatus(err)
 			}
+			req := ctx.Request()
 			entry := Entry{
 				RequestID: ctx.RequestID(),
-				Method:    ctx.Request().Method,
-				Path:      ctx.Request().URL.Path,
+				Method:    req.Method,
+				Path:      req.URL.Path,
 				Status:    status,
 				IP:        ctx.IP(),
 				Latency:   time.Since(start),
@@ -66,12 +129,48 @@ func New(configs ...Config) route.Middleware {
 					return logErr
 				}
 			}
-			if logs := ctx.Service[*runlog.Registry](); logs != nil {
-				logs.Get(config.Channel).LogAttrs(ctx.Request().Context(), level(entry), "http request", attrs(config, entry)...)
+			if logs != nil {
+				l := logs.Get(config.Channel)
+				lvl := level(entry)
+				if l.Enabled(ctx.Context(), lvl) {
+					l.LogAttrs(ctx.Context(), lvl, "http request", attrsWithMask(mask, entry)...)
+				}
 			}
 			return err
 		}
 	}
+}
+
+func attrsWithMask(mask fieldMask, entry Entry) []slog.Attr {
+	items := make([]slog.Attr, 0, mask.capHint)
+	if mask.component {
+		items = append(items, slog.String("component", "http"))
+	}
+	if mask.requestID {
+		items = append(items, slog.String("request_id", entry.RequestID))
+	}
+	if mask.method {
+		items = append(items, slog.String("method", entry.Method))
+	}
+	if mask.path {
+		items = append(items, slog.String("path", entry.Path))
+	}
+	if mask.status {
+		items = append(items, slog.Int("status", entry.Status))
+	}
+	if mask.ip {
+		items = append(items, slog.String("ip", entry.IP))
+	}
+	if mask.latency {
+		items = append(items, slog.Float64("latency_ms", latencyMillis(entry.Latency)))
+	}
+	if mask.slow && entry.Slow {
+		items = append(items, slog.Bool("slow", true))
+	}
+	if mask.err && entry.Error != nil {
+		items = append(items, slog.Any("err", entry.Error))
+	}
+	return items
 }
 
 func level(entry Entry) slog.Level {

@@ -14,13 +14,21 @@ const (
 
 // RequestID returns the current request id.
 func (ctx *Context) RequestID() string {
+	if ctx.requestID != "" {
+		return ctx.requestID
+	}
+	if ctx.scope == nil {
+		return ""
+	}
 	return ctx.scope.GetAs[string](LocalRequestID)
 }
 
 // IP returns the client IP.
 func (ctx *Context) IP() string {
-	if ip := ctx.scope.GetAs[string](LocalIP); ip != "" {
-		return ip
+	if ctx.scope != nil {
+		if ip := ctx.scope.GetAs[string](LocalIP); ip != "" {
+			return ip
+		}
 	}
 	if ctx.request == nil {
 		return ""
@@ -34,8 +42,10 @@ func (ctx *Context) IP() string {
 
 // Scheme returns the request scheme.
 func (ctx *Context) Scheme() string {
-	if scheme := ctx.scope.GetAs[string](LocalScheme); scheme != "" {
-		return scheme
+	if ctx.scope != nil {
+		if scheme := ctx.scope.GetAs[string](LocalScheme); scheme != "" {
+			return scheme
+		}
 	}
 	if ctx.request == nil {
 		return ""
@@ -48,8 +58,10 @@ func (ctx *Context) Scheme() string {
 
 // Host returns the request host.
 func (ctx *Context) Host() string {
-	if host := ctx.scope.GetAs[string](LocalHost); host != "" {
-		return host
+	if ctx.scope != nil {
+		if host := ctx.scope.GetAs[string](LocalHost); host != "" {
+			return host
+		}
 	}
 	if ctx.request == nil {
 		return ""

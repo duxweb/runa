@@ -47,6 +47,11 @@ func (err panicError) Source() string {
 	return sourceString(err.frames[0])
 }
 
+var (
+	errNotFound         error = notFoundError{}
+	errMethodNotAllowed error = methodNotAllowedError{}
+)
+
 type notFoundError struct{}
 
 func (notFoundError) Error() string        { return "Not Found" }

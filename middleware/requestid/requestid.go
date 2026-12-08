@@ -2,7 +2,9 @@ package requestid
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"unicode"
@@ -11,10 +13,20 @@ import (
 	"github.com/duxweb/runa/route"
 )
 
-const defaultHeader = "X-Request-ID"
+const defaultHeader = "X-Request-Id"
 const maxRequestIDLength = 128
 
-var fallbackCounter uint64
+var (
+	processPrefix [8]byte
+	idCounter     uint64
+	fallbackCounter uint64
+)
+
+func init() {
+	if _, err := rand.Read(processPrefix[:]); err != nil {
+		binary.BigEndian.PutUint64(processPrefix[:], uint64(core.Now().UnixNano()))
+	}
+}
 
 // Config configures request id middleware.
 type Config struct {
@@ -26,20 +38,27 @@ type Config struct {
 // New creates request id middleware.
 func New(configs ...Config) route.Middleware {
 	config := firstConfig(configs...)
+	headerKey := http.CanonicalHeaderKey(config.Header)
 	return func(next route.Handler) route.Handler {
 		return func(ctx *route.Context) error {
 			if config.Next != nil && config.Next(ctx) {
 				return next(ctx)
 			}
-			id := cleanID(ctx.Header[string](config.Header))
+			var raw string
+			if req := ctx.Request(); req != nil && len(req.Header) > 0 {
+				if vals := req.Header[headerKey]; len(vals) > 0 {
+					raw = vals[0]
+				}
+			}
+			id := cleanID(raw)
 			if id == "" {
 				id = cleanID(config.Generator())
 			}
 			if id == "" {
 				id = fallbackID()
 			}
-			ctx.Locals(route.LocalRequestID, id)
-			ctx.Response().Header().Set(config.Header, id)
+			ctx.SetRequestID(id)
+			ctx.Response().Header()[headerKey] = []string{id}
 			return next(ctx)
 		}
 	}
@@ -66,11 +85,12 @@ func firstConfig(configs ...Config) Config {
 }
 
 func generate() string {
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return fallbackID()
-	}
-	return hex.EncodeToString(buf)
+	var raw [16]byte
+	copy(raw[:8], processPrefix[:])
+	binary.BigEndian.PutUint64(raw[8:], atomic.AddUint64(&idCounter, 1))
+	var dst [32]byte
+	hex.Encode(dst[:], raw[:])
+	return string(dst[:])
 }
 
 func cleanID(value string) string {

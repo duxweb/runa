@@ -265,11 +265,16 @@ func firstLine(value string) string {
 	return value
 }
 
+var notFoundBodyBytes = []byte("Not Found")
+
 // DefaultErrorRenderer renders errors as plain text.
 type DefaultErrorRenderer struct{}
 
 // RenderError renders a plain text error.
 func (DefaultErrorRenderer) RenderError(ctx *Context, err error) error {
+	if ctx.translator == nil && err == errNotFound {
+		return ctx.Status(http.StatusNotFound).write(notFoundBodyBytes, core.MIMETextPlain)
+	}
 	status := errorStatus(err)
 	message := errorMessage(err)
 	return ctx.Status(status).Text(ctx.T(message, errorParams(err)))
@@ -454,6 +459,10 @@ func errorCode(err error) string {
 
 func errorParams(err error) core.Map {
 	if err == nil {
+		return nil
+	}
+	switch err.(type) {
+	case notFoundError, methodNotAllowedError:
 		return nil
 	}
 	for current := err; current != nil; current = errors.Unwrap(current) {
