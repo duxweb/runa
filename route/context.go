@@ -181,7 +181,13 @@ func (ctx *Context) Param[T any](name string, fallback ...T) T {
 	if ctx == nil {
 		return core.Cast[T](nil, fallback...)
 	}
-	return core.Cast[T](ctx.params[name], fallback...)
+	if ctx.params != nil {
+		return core.Cast[T](ctx.params[name], fallback...)
+	}
+	if ctx.request != nil {
+		return core.Cast[T](ctx.request.PathValue(name), fallback...)
+	}
+	return core.Cast[T](nil, fallback...)
 }
 
 func (ctx *Context) cachedQuery() url.Values {
@@ -374,12 +380,12 @@ func (ctx *Context) Send(body []byte) error {
 
 // Text writes a plain text response using the pending status.
 func (ctx *Context) Text(body string) error {
-	return ctx.write([]byte(body), core.MIMETextPlain)
+	return ctx.writeString(body, core.MIMETextPlain)
 }
 
 // HTML writes an HTML response using the pending status.
 func (ctx *Context) HTML(body string) error {
-	return ctx.write([]byte(body), core.MIMETextHTML)
+	return ctx.writeString(body, core.MIMETextHTML)
 }
 
 // Render renders a template response.
@@ -444,6 +450,26 @@ func (ctx *Context) SendFile(path string) error {
 	return nil
 }
 
+var responseBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
+}
+
+func getResponseBuf() *bytes.Buffer {
+	buf := responseBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putResponseBuf(buf *bytes.Buffer) {
+	if buf.Cap() > 64*1024 {
+		return
+	}
+	buf.Reset()
+	responseBufPool.Put(buf)
+}
+
 // JSON writes a JSON response using the pending status.
 func (ctx *Context) JSON(body any) error {
 	if ctx.route != nil && !ctx.route.RawResponse && ctx.route.EnvelopeDef != nil {
@@ -453,12 +479,18 @@ func (ctx *Context) JSON(body any) error {
 		}
 		body = wrapped
 	}
+	buf := getResponseBuf()
+	defer putResponseBuf(buf)
+	if err := json.NewEncoder(buf).Encode(body); err != nil {
+		return err
+	}
 	if err := ctx.saveSessions(); err != nil {
 		return err
 	}
 	ctx.ensureContentType(core.MIMEApplicationJSON)
 	ctx.writer.WriteHeader(ctx.StatusCode(http.StatusOK))
-	return json.NewEncoder(ctx.writer).Encode(body)
+	_, err := ctx.writer.Write(buf.Bytes())
+	return err
 }
 
 // XML writes an XML response using the pending status.
@@ -470,12 +502,18 @@ func (ctx *Context) XML(body any) error {
 		}
 		body = wrapped
 	}
+	buf := getResponseBuf()
+	defer putResponseBuf(buf)
+	if err := xml.NewEncoder(buf).Encode(body); err != nil {
+		return err
+	}
 	if err := ctx.saveSessions(); err != nil {
 		return err
 	}
 	ctx.ensureContentType(core.MIMEApplicationXML)
 	ctx.writer.WriteHeader(ctx.StatusCode(http.StatusOK))
-	return xml.NewEncoder(ctx.writer).Encode(body)
+	_, err := ctx.writer.Write(buf.Bytes())
+	return err
 }
 
 // Redirect redirects the request using the pending status or 302.
@@ -500,6 +538,16 @@ func (ctx *Context) write(body []byte, defaultContentType string) error {
 	ctx.ensureContentType(defaultContentType)
 	ctx.writer.WriteHeader(ctx.StatusCode(http.StatusOK))
 	_, err := ctx.writer.Write(body)
+	return err
+}
+
+func (ctx *Context) writeString(body string, defaultContentType string) error {
+	if err := ctx.saveSessions(); err != nil {
+		return err
+	}
+	ctx.ensureContentType(defaultContentType)
+	ctx.writer.WriteHeader(ctx.StatusCode(http.StatusOK))
+	_, err := io.WriteString(ctx.writer, body)
 	return err
 }
 

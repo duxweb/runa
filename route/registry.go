@@ -23,6 +23,7 @@ type Registry struct {
 	mounts         []routeMount
 	errorsList     []error
 	runtime        atomic.Pointer[http.Handler]
+	version        atomic.Uint64
 	errors         ErrorPipeline
 	envelope       Envelope
 	lang           Lang
@@ -381,13 +382,23 @@ func (registry *Registry) Register(route *Route) *Route {
 	key := route.Method + " " + route.Path
 	if index, ok := registry.index[key]; ok {
 		registry.routes[index] = route
+		registry.version.Add(1)
 		registry.runtime.Store(nil)
 		return route
 	}
 	registry.index[key] = len(registry.routes)
 	registry.routes = append(registry.routes, route)
+	registry.version.Add(1)
 	registry.runtime.Store(nil)
 	return route
+}
+
+// Version returns a monotonically increasing version bumped on route mutations.
+func (registry *Registry) Version() uint64 {
+	if registry == nil {
+		return 0
+	}
+	return registry.version.Load()
 }
 
 // Unregister removes a route only when the registered route pointer matches.
@@ -410,6 +421,7 @@ func (registry *Registry) Unregister(item *Route) bool {
 	for index, route := range registry.routes {
 		registry.index[route.Method+" "+route.Path] = index
 	}
+	registry.version.Add(1)
 	registry.runtime.Store(nil)
 	return true
 }

@@ -36,13 +36,14 @@ func NewUnit(registry *Registry, name string) *Unit {
 
 // Unit runs one configured worker group.
 type Unit struct {
-	registry *Registry
-	name     string
-	status   host.Status
-	cancel   context.CancelFunc
-	done     chan struct{}
-	busy     atomic.Int64
-	mu       sync.Mutex
+	registry   *Registry
+	name       string
+	status     host.Status
+	pollCancel context.CancelFunc
+	jobCancel  context.CancelFunc
+	done       chan struct{}
+	busy       atomic.Int64
+	mu         sync.Mutex
 }
 
 func (unit *Unit) Name() string { return "queue:" + unit.name }
@@ -63,24 +64,27 @@ func (unit *Unit) Start(ctx context.Context) error {
 		return err
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
+	jobCtx, jobCancel := context.WithCancel(ctx)
+	pollCtx, pollCancel := context.WithCancel(jobCtx)
+	done := make(chan struct{})
 	unit.mu.Lock()
-	unit.done = make(chan struct{})
-	unit.cancel = cancel
+	unit.done = done
+	unit.pollCancel = pollCancel
+	unit.jobCancel = jobCancel
 	unit.status = host.Running
 	unit.mu.Unlock()
 
-	go unit.loop(runCtx)
+	go unit.loop(pollCtx, jobCtx, done)
 	return nil
 }
 
-// Drain stops reserving new jobs.
+// Drain stops reserving new jobs while letting in-flight jobs complete.
 func (unit *Unit) Drain(ctx context.Context) error {
 	unit.mu.Lock()
-	cancel := unit.cancel
+	pollCancel := unit.pollCancel
 	unit.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if pollCancel != nil {
+		pollCancel()
 	}
 	return nil
 }
@@ -94,20 +98,29 @@ func (unit *Unit) Stop(ctx context.Context) error {
 		defer cancel()
 	}
 	unit.mu.Lock()
-	cancel := unit.cancel
+	pollCancel := unit.pollCancel
+	jobCancel := unit.jobCancel
 	done := unit.done
 	unit.status = host.Stopping
 	unit.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if pollCancel != nil {
+		pollCancel()
 	}
 	if done != nil {
 		select {
 		case <-done:
+			if jobCancel != nil {
+				jobCancel()
+			}
 		case <-ctx.Done():
+			if jobCancel != nil {
+				jobCancel()
+			}
 			unit.setStatus(host.Failed)
 			return ctx.Err()
 		}
+	} else if jobCancel != nil {
+		jobCancel()
 	}
 	unit.setStatus(host.Stopped)
 	return nil
@@ -120,8 +133,8 @@ func (unit *Unit) Status() host.Status {
 	return unit.status
 }
 
-func (unit *Unit) loop(ctx context.Context) {
-	defer close(unit.done)
+func (unit *Unit) loop(pollCtx context.Context, jobCtx context.Context, done chan struct{}) {
+	defer close(done)
 	defer unit.setStatus(host.Stopped)
 
 	worker, err := unit.registry.worker(unit.name)
@@ -132,7 +145,7 @@ func (unit *Unit) loop(ctx context.Context) {
 	instance := unit.instance(worker)
 	stateDrivers := unit.stateDrivers(worker)
 	for _, driver := range stateDrivers {
-		_ = driver.Register(ctx, instance)
+		_ = driver.Register(jobCtx, instance)
 	}
 	defer func() {
 		for _, driver := range stateDrivers {
@@ -147,7 +160,7 @@ func (unit *Unit) loop(ctx context.Context) {
 	bgWait.Add(1)
 	go func() {
 		defer bgWait.Done()
-		unit.heartbeat(ctx, stateDrivers, instance.ID, heartbeatDone)
+		unit.heartbeat(jobCtx, stateDrivers, instance.ID, heartbeatDone)
 	}()
 	defer close(heartbeatDone)
 
@@ -159,24 +172,24 @@ func (unit *Unit) loop(ctx context.Context) {
 	bgWait.Add(1)
 	go func() {
 		defer bgWait.Done()
-		unit.sweep(ctx, queueNames, sweepDone)
+		unit.sweep(pollCtx, queueNames, sweepDone)
 	}()
 	defer close(sweepDone)
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-pollCtx.Done():
 			return
 		default:
 		}
 
 		dispatched := false
 		for _, queueName := range queueNames {
-			free := reserveSlots(ctx, sem, worker.options.Concurrency)
+			free := reserveSlots(pollCtx, sem, worker.options.Concurrency)
 			if free == 0 {
 				return
 			}
-			messages, driver, err := unit.reserve(ctx, queueName, free, worker.options.Lease)
+			messages, driver, err := unit.reserve(pollCtx, queueName, free, worker.options.Lease)
 			if err != nil || len(messages) == 0 {
 				releaseSlots(sem, free)
 				continue
@@ -193,7 +206,7 @@ func (unit *Unit) loop(ctx context.Context) {
 					defer wait.Done()
 					defer unit.busy.Add(-1)
 					defer func() { <-sem }()
-					unit.run(ctx, worker, message, driver)
+					unit.run(jobCtx, worker, message, driver)
 				}(message, driver)
 			}
 		}
@@ -201,7 +214,7 @@ func (unit *Unit) loop(ctx context.Context) {
 			timer := time.NewTimer(worker.options.PollInterval)
 			select {
 			case <-timer.C:
-			case <-ctx.Done():
+			case <-pollCtx.Done():
 				timer.Stop()
 				return
 			}
@@ -460,7 +473,11 @@ func renewLease(ctx context.Context, driver Driver, queueName string, id string,
 			timer = time.AfterFunc(interval, renew)
 		}
 	}
-	timer = time.AfterFunc(interval, renew)
+	mu.Lock()
+	if !stopped {
+		timer = time.AfterFunc(interval, renew)
+	}
+	mu.Unlock()
 	return func() {
 		mu.Lock()
 		defer mu.Unlock()

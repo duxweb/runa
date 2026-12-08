@@ -184,16 +184,6 @@ func (writer *timeoutWriter) Flush() {
 	_ = http.NewResponseController(writer.writer).Flush()
 }
 
-// Unwrap exposes the underlying ResponseWriter while the request is still active.
-func (writer *timeoutWriter) Unwrap() http.ResponseWriter {
-	writer.mu.Lock()
-	defer writer.mu.Unlock()
-	if writer.closed {
-		return nil
-	}
-	return writer.writer
-}
-
 func (writer *timeoutWriter) finish() bool {
 	writer.mu.Lock()
 	defer writer.mu.Unlock()

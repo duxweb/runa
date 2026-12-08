@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -25,6 +26,7 @@ type Client struct {
 	send         chan []byte
 	done         chan struct{}
 	channels     map[string]struct{}
+	closed       atomic.Bool
 	mu           sync.RWMutex
 	once         sync.Once
 }
@@ -97,7 +99,9 @@ func (client *Client) writeRaw(payload []byte) error {
 	case <-client.done:
 		return errs.New("websocket client is closed")
 	default:
-		_ = client.close(websocket.StatusPolicyViolation, "send buffer full")
+		go func() {
+			_ = client.close(websocket.StatusPolicyViolation, "send buffer full")
+		}()
 		return errs.New("websocket send buffer full")
 	}
 }
@@ -137,6 +141,7 @@ func (client *Client) writeLoop() {
 
 func (client *Client) close(status websocket.StatusCode, reason string) error {
 	client.once.Do(func() {
+		client.closed.Store(true)
 		close(client.done)
 		client.hub.unregister(client)
 		if client.conn != nil {
@@ -159,32 +164,37 @@ func (client *Client) touch() {
 		interval = 5 * time.Second
 	}
 	client.mu.Lock()
+	if client.closed.Load() {
+		client.mu.Unlock()
+		return
+	}
 	client.lastSeen = now
 	needSync := now.Sub(client.lastPresence) >= interval
 	var info ClientInfo
 	if needSync {
 		client.lastPresence = now
-		info = client.infoLocked()
+		info = client.infoLocked(cfg.Node)
 	}
 	client.mu.Unlock()
-	if needSync {
+	if needSync && !client.closed.Load() {
 		_ = cfg.Presence.Set(context.Background(), info)
 	}
 }
 
 func (client *Client) info() ClientInfo {
+	node := client.hub.getConfig().Node
 	client.mu.RLock()
-	info := client.infoLocked()
+	info := client.infoLocked(node)
 	client.mu.RUnlock()
 	return info
 }
 
-func (client *Client) infoLocked() ClientInfo {
+func (client *Client) infoLocked(node string) ClientInfo {
 	channels := sortedChannels(client.channels)
 	return ClientInfo{
 		ID:        client.id,
 		Name:      client.identity.Name,
-		Node:      client.hub.getConfig().Node,
+		Node:      node,
 		Channels:  channels,
 		Connected: client.connected,
 		LastSeen:  client.lastSeen,

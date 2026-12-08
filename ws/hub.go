@@ -208,7 +208,9 @@ func (hub *Hub) Serve(ctx *route.Context) error {
 	}
 	conn.SetReadLimit(cfg.MaxMessageSize)
 	client := newClient(hub, conn, *identity, ctx.IP(), ctx.Header[string]("User-Agent"))
-	hub.register(client)
+	if !hub.register(client) {
+		return nil
+	}
 	go client.writeLoop()
 	hub.readLoop(client)
 	return nil
@@ -256,18 +258,25 @@ func (hub *Hub) handleMessage(client *Client, message Message) {
 	_ = client.write(Response{ID: message.ID, Event: message.Event, OK: true})
 }
 
-func (hub *Hub) register(client *Client) {
+func (hub *Hub) register(client *Client) bool {
 	hub.mu.Lock()
+	if hub.closed.Load() {
+		hub.mu.Unlock()
+		_ = client.close(websocket.StatusGoingAway, "server shutdown")
+		return false
+	}
 	hub.clients[client.id] = client
 	presence := hub.config.Presence
 	hub.mu.Unlock()
 	_ = presence.Set(context.Background(), client.info())
+	return true
 }
 
 func (hub *Hub) unregister(client *Client) {
 	hub.mu.Lock()
 	delete(hub.clients, client.id)
 	client.mu.Lock()
+	client.closed.Store(true)
 	for channel := range client.channels {
 		if clients := hub.channels[channel]; clients != nil {
 			delete(clients, client.id)
@@ -276,6 +285,7 @@ func (hub *Hub) unregister(client *Client) {
 			}
 		}
 	}
+	clear(client.channels)
 	client.mu.Unlock()
 	presence := hub.config.Presence
 	hub.mu.Unlock()
@@ -295,17 +305,26 @@ func (hub *Hub) subscribe(ctx *Context, client *Client, channel string) error {
 		}
 	}
 	hub.mu.Lock()
+	client.mu.Lock()
+	if client.closed.Load() || hub.closed.Load() {
+		client.mu.Unlock()
+		hub.mu.Unlock()
+		return errors.New("websocket client is closed")
+	}
 	if hub.channels[channel] == nil {
 		hub.channels[channel] = make(map[string]*Client)
 	}
 	hub.channels[channel][client.id] = client
-	client.mu.Lock()
 	client.channels[channel] = struct{}{}
 	client.lastPresence = core.Now()
+	info := client.infoLocked(hub.config.Node)
 	client.mu.Unlock()
 	presence := hub.config.Presence
 	hub.mu.Unlock()
-	return presence.Set(context.Background(), client.info())
+	if client.closed.Load() {
+		return errors.New("websocket client is closed")
+	}
+	return presence.Set(context.Background(), info)
 }
 
 func (hub *Hub) unsubscribe(client *Client, channel string) error {
@@ -317,12 +336,21 @@ func (hub *Hub) unsubscribe(client *Client, channel string) error {
 		}
 	}
 	client.mu.Lock()
+	if client.closed.Load() {
+		client.mu.Unlock()
+		hub.mu.Unlock()
+		return nil
+	}
 	delete(client.channels, channel)
 	client.lastPresence = core.Now()
+	info := client.infoLocked(hub.config.Node)
 	client.mu.Unlock()
 	presence := hub.config.Presence
 	hub.mu.Unlock()
-	return presence.Set(context.Background(), client.info())
+	if client.closed.Load() {
+		return nil
+	}
+	return presence.Set(context.Background(), info)
 }
 
 // Publish publishes an event to a channel.

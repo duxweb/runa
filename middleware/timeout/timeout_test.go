@@ -172,3 +172,13 @@ func TestTimeoutSupportsFlusherAndUnwrap(t *testing.T) {
 		t.Fatalf("body = %q", response.Body.String())
 	}
 }
+
+func TestTimeoutWriterDoesNotExposeUnwrap(t *testing.T) {
+	tw := newTimeoutWriter(httptest.NewRecorder())
+	if _, ok := any(tw).(interface{ Unwrap() http.ResponseWriter }); ok {
+		t.Fatalf("timeoutWriter must not implement Unwrap() which bypasses its mutex")
+	}
+	if _, ok := any(tw).(http.Flusher); !ok {
+		t.Fatalf("timeoutWriter must still implement http.Flusher")
+	}
+}

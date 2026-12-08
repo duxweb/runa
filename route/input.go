@@ -261,8 +261,15 @@ func (ctx *Context) valueFromTag(source string, name string) (string, bool) {
 	}
 	switch source {
 	case "path", "param":
-		value, ok := ctx.params[name]
-		return value, ok && value != ""
+		if ctx.params != nil {
+			value, ok := ctx.params[name]
+			return value, ok && value != ""
+		}
+		if ctx.request == nil {
+			return "", false
+		}
+		value := ctx.request.PathValue(name)
+		return value, value != ""
 	case "query":
 		if ctx.request == nil {
 			return "", false

@@ -43,8 +43,7 @@ func buildRuntimeFor(registry *Registry, routes []*Route) (http.Handler, error) 
 		if route.EnvelopeDef == nil && !route.RawResponse {
 			route.EnvelopeDef = appEnvelope
 		}
-		names := paramNames(route.Path)
-		if len(names) > 0 || strings.Contains(route.Path, "{") {
+		if strings.Contains(route.Path, "{") {
 			hasWildcards = true
 		}
 		set := methodsByPath[route.Path]
@@ -67,7 +66,7 @@ func buildRuntimeFor(registry *Registry, routes []*Route) (http.Handler, error) 
 			requestScope := scope.New(request.Context(), scope.HTTP)
 			defer requestScope.Close()
 			recorder := NewStatusRecorder(writer)
-			ctx := NewContext(recorder, request, route, extractRouteParams(names, request), requestScope)
+			ctx := NewContext(recorder, request, route, nil, requestScope)
 			injectContext(ctx, appLang, appTranslator, appConfig, appServices, appServicesByType, serviceCache)
 			defer func() {
 				if value := recover(); value != nil {
