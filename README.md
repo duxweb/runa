@@ -166,5 +166,6 @@ Heavy external dependencies stay isolated in dedicated driver modules such as `c
 - Naming conventions: [`docs/src/content/docs/contributing/naming.mdx`](docs/src/content/docs/contributing/naming.mdx)
 - Module boundaries: [`docs/src/content/docs/contributing/modules.mdx`](docs/src/content/docs/contributing/modules.mdx)
 - Contributing guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- AI Agent Skill: `npx skills add duxweb/runa`
 
 Runa is released under the MIT License. See [`LICENSE`](LICENSE).

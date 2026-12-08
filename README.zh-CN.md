@@ -166,5 +166,6 @@ curl http://localhost:8080/
 - 命名规范：[`docs/src/content/docs/zh-cn/contributing/naming.mdx`](docs/src/content/docs/zh-cn/contributing/naming.mdx)
 - 模块边界：[`docs/src/content/docs/zh-cn/contributing/modules.mdx`](docs/src/content/docs/zh-cn/contributing/modules.mdx)
 - 贡献指南：[`CONTRIBUTING.md`](CONTRIBUTING.md)
+- AI Agent Skill：`npx skills add duxweb/runa`
 
 Runa 使用 MIT 许可证发布，见 [`LICENSE`](LICENSE)。
