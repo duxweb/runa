@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"context"
+
 	runaconfig "github.com/duxweb/runa/config"
 	runaprovider "github.com/duxweb/runa/provider"
 )
@@ -24,6 +26,10 @@ func (provider provider) Register(ctx runaprovider.Context) error {
 	applyCodeConfig(&config, provider.config)
 	runaprovider.ProvideValueOnce(ctx, New(config))
 	return nil
+}
+
+func (provider provider) Shutdown(ctx context.Context, _ runaprovider.Context) error {
+	return Drain(ctx)
 }
 
 func applyCodeConfig(config *Config, code Config) {

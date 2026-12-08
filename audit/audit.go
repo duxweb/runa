@@ -106,6 +106,8 @@ func getAsyncPool(buffer int) *asyncPool {
 }
 
 // Drain waits for all queued async audit writes to complete or until ctx is done.
+// It is invoked automatically by audit.Provider during runtime.App.Shutdown and may
+// also be called directly in standalone usage.
 func Drain(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()

@@ -56,6 +56,22 @@ func (err *Error) WithParams(params Map) *Error {
 	return err
 }
 
+// ErrorCode returns the business error code when set.
+func (err *Error) ErrorCode() string {
+	if err == nil {
+		return ""
+	}
+	return err.Code
+}
+
+// ErrorMessage returns the public error message when explicitly set.
+func (err *Error) ErrorMessage() string {
+	if err == nil {
+		return ""
+	}
+	return err.Message
+}
+
 // ErrorParams returns translation/rendering parameters.
 func (err *Error) ErrorParams() core.Map {
 	if err == nil {

@@ -62,7 +62,10 @@ func (err *HTTPError) Error() string {
 	if err.Message != "" {
 		return err.Message
 	}
-	return http.StatusText(err.Status)
+	if err.Cause != nil {
+		return err.Cause.Error()
+	}
+	return http.StatusText(err.ErrorStatus())
 }
 
 // Unwrap returns the cause error.
@@ -75,23 +78,49 @@ func (err *HTTPError) Unwrap() error {
 
 // ErrorStatus returns the HTTP status.
 func (err *HTTPError) ErrorStatus() int {
-	if err == nil || err.Status == 0 {
+	if err == nil {
 		return http.StatusInternalServerError
 	}
-	return err.Status
+	if err.Status > 0 {
+		return err.Status
+	}
+	if err.Cause != nil {
+		var status interface{ ErrorStatus() int }
+		if errors.As(err.Cause, &status) && status.ErrorStatus() > 0 {
+			return status.ErrorStatus()
+		}
+	}
+	return http.StatusInternalServerError
 }
 
 // ErrorCode returns the standard error code.
 func (err *HTTPError) ErrorCode() string {
-	if err == nil || err.Code == "" {
-		return statusCodeName(err.ErrorStatus())
+	if err == nil {
+		return statusCodeName(http.StatusInternalServerError)
 	}
-	return err.Code
+	if err.Code != "" {
+		return err.Code
+	}
+	if err.Cause != nil {
+		if code := explicitErrorCode(err.Cause); code != "" {
+			return code
+		}
+	}
+	return statusCodeName(err.ErrorStatus())
 }
 
 // ErrorMessage returns the public error message.
 func (err *HTTPError) ErrorMessage() string {
-	return err.Error()
+	if err == nil {
+		return ""
+	}
+	if err.Message != "" {
+		return err.Message
+	}
+	if err.Cause != nil {
+		return errorMessage(err.Cause)
+	}
+	return http.StatusText(err.ErrorStatus())
 }
 
 // ErrorParams returns error parameters.
@@ -99,7 +128,13 @@ func (err *HTTPError) ErrorParams() core.Map {
 	if err == nil {
 		return nil
 	}
-	return err.Params
+	if err.Params != nil {
+		return err.Params
+	}
+	if err.Cause != nil {
+		return errorParams(err.Cause)
+	}
+	return nil
 }
 
 // Source returns the top source frame captured when this HTTP error was created.
@@ -340,6 +375,13 @@ func errorStatus(err error) int {
 	if err == nil {
 		return http.StatusOK
 	}
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		if status, ok := current.(interface{ ErrorStatus() int }); ok {
+			if code := status.ErrorStatus(); code > 0 {
+				return code
+			}
+		}
+	}
 	var status interface{ ErrorStatus() int }
 	if errors.As(err, &status) && status.ErrorStatus() > 0 {
 		return status.ErrorStatus()
@@ -351,9 +393,18 @@ func errorMessage(err error) string {
 	if err == nil {
 		return ""
 	}
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		if message, ok := current.(interface{ ErrorMessage() string }); ok {
+			if value := strings.TrimSpace(message.ErrorMessage()); value != "" {
+				return value
+			}
+		}
+	}
 	var message interface{ ErrorMessage() string }
-	if errors.As(err, &message) && message.ErrorMessage() != "" {
-		return message.ErrorMessage()
+	if errors.As(err, &message) {
+		if value := strings.TrimSpace(message.ErrorMessage()); value != "" {
+			return value
+		}
 	}
 	if text := strings.TrimSpace(err.Error()); text != "" {
 		return text
@@ -365,13 +416,28 @@ func explicitErrorCode(err error) string {
 	if err == nil {
 		return ""
 	}
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		if httpErr, ok := current.(*HTTPError); ok {
+			if httpErr.Code != "" {
+				return httpErr.Code
+			}
+			continue
+		}
+		if code, ok := current.(interface{ ErrorCode() string }); ok {
+			if value := code.ErrorCode(); value != "" {
+				return value
+			}
+		}
+	}
 	var httpErr *HTTPError
-	if errors.As(err, &httpErr) {
+	if errors.As(err, &httpErr) && httpErr.Code != "" {
 		return httpErr.Code
 	}
 	var code interface{ ErrorCode() string }
 	if errors.As(err, &code) {
-		return code.ErrorCode()
+		if _, isHTTP := code.(*HTTPError); !isHTTP {
+			return code.ErrorCode()
+		}
 	}
 	return ""
 }
@@ -380,9 +446,8 @@ func errorCode(err error) string {
 	if err == nil {
 		return ""
 	}
-	var code interface{ ErrorCode() string }
-	if errors.As(err, &code) && code.ErrorCode() != "" {
-		return code.ErrorCode()
+	if code := explicitErrorCode(err); code != "" {
+		return code
 	}
 	return statusCodeName(errorStatus(err))
 }
@@ -390,6 +455,13 @@ func errorCode(err error) string {
 func errorParams(err error) core.Map {
 	if err == nil {
 		return nil
+	}
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		if params, ok := current.(interface{ ErrorParams() core.Map }); ok {
+			if values := params.ErrorParams(); values != nil {
+				return values
+			}
+		}
 	}
 	var params interface{ ErrorParams() core.Map }
 	if errors.As(err, &params) {

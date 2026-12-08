@@ -2,6 +2,7 @@ package route
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -404,5 +405,130 @@ func TestWrapErrorUsesOops(t *testing.T) {
 	wrapped := errs.Wrap(base)
 	if !errors.Is(wrapped, base) {
 		t.Fatalf("wrapped error does not contain base: %v", wrapped)
+	}
+}
+
+type customStructuredErr struct {
+	status  int
+	code    string
+	message string
+	cause   error
+}
+
+func (e *customStructuredErr) Error() string        { return "internal: " + e.message }
+func (e *customStructuredErr) Unwrap() error        { return e.cause }
+func (e *customStructuredErr) ErrorStatus() int     { return e.status }
+func (e *customStructuredErr) ErrorCode() string    { return e.code }
+func (e *customStructuredErr) ErrorMessage() string { return e.message }
+
+func TestErrorInteropWithErrsAndHTTPError(t *testing.T) {
+	sentinel := errors.New("record missing")
+	baseErr := errs.New(
+		"用户不存在",
+		errs.Code("user.not_found"),
+		errs.Attr("id", 42),
+		errs.Cause(sentinel),
+	)
+	wrappedBase := errs.Wrap(baseErr)
+
+	// Direct errs.Error extraction
+	if ErrorCode(baseErr) != "user.not_found" {
+		t.Fatalf("ErrorCode(baseErr) = %q, want user.not_found", ErrorCode(baseErr))
+	}
+	if ErrorCode(wrappedBase) != "user.not_found" {
+		t.Fatalf("ErrorCode(wrappedBase) = %q, want user.not_found", ErrorCode(wrappedBase))
+	}
+	if ErrorMessage(wrappedBase) != "用户不存在" {
+		t.Fatalf("ErrorMessage(wrappedBase) = %q, want 用户不存在", ErrorMessage(wrappedBase))
+	}
+	if got := ErrorParams(wrappedBase); got == nil || got["id"] != 42 {
+		t.Fatalf("ErrorParams(wrappedBase) = %#v", got)
+	}
+
+	// ctx.Error wrapping errs.Wrap(errs.New(...))
+	app := New()
+	app.Error(JSONErrorRenderer{})
+	var captured error
+	app.Get("/interop", func(ctx *Context) error {
+		captured = ctx.Error(http.StatusNotFound, wrappedBase)
+		return captured
+	})
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/interop", nil))
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"error":"user.not_found"`) || !strings.Contains(rec.Body.String(), `"message":"用户不存在"`) {
+		t.Fatalf("json body = %q", rec.Body.String())
+	}
+
+	// errors.Is / errors.As across fmt.Errorf -> HTTPError -> errs.Wrap -> errs.Error -> sentinel
+	outer := fmt.Errorf("handler failed: %w", captured)
+	if !errors.Is(outer, sentinel) {
+		t.Fatal("errors.Is(outer, sentinel) = false")
+	}
+	if !errors.Is(outer, baseErr) {
+		t.Fatal("errors.Is(outer, baseErr) = false")
+	}
+	var httpErr *HTTPError
+	if !errors.As(outer, &httpErr) || httpErr.Status != http.StatusNotFound || httpErr.Code != "user.not_found" {
+		t.Fatalf("errors.As(outer, &httpErr) = %#v", httpErr)
+	}
+	if got := errs.As(outer); got == nil || got.Code != "" {
+		// Outer errs.Wrap is matched first by errs.As; baseErr is still reachable via errors.Is.
+		t.Fatalf("errs.As(outer) = %#v", got)
+	}
+
+	// Direct HTTPError wrapping errs.Error without setting Code/Message/Params
+	direct := &HTTPError{Status: http.StatusConflict, Cause: baseErr}
+	if ErrorStatus(direct) != http.StatusConflict {
+		t.Fatalf("ErrorStatus(direct) = %d", ErrorStatus(direct))
+	}
+	if ErrorCode(direct) != "user.not_found" {
+		t.Fatalf("ErrorCode(direct) = %q", ErrorCode(direct))
+	}
+	if ErrorMessage(direct) != "用户不存在" {
+		t.Fatalf("ErrorMessage(direct) = %q", ErrorMessage(direct))
+	}
+	if got := ErrorParams(direct); got == nil || got["id"] != 42 {
+		t.Fatalf("ErrorParams(direct) = %#v", got)
+	}
+
+	// Reverse direction: errs.Wrap(HTTPError) preserves HTTP status and cause
+	wrappedHTTP := errs.Wrap(direct)
+	if ErrorStatus(wrappedHTTP) != http.StatusConflict {
+		t.Fatalf("ErrorStatus(wrappedHTTP) = %d", ErrorStatus(wrappedHTTP))
+	}
+	if !errors.Is(wrappedHTTP, sentinel) {
+		t.Fatal("errors.Is(wrappedHTTP, sentinel) = false")
+	}
+	var unwrappedHTTP *HTTPError
+	if !errors.As(wrappedHTTP, &unwrappedHTTP) || unwrappedHTTP.Status != http.StatusConflict {
+		t.Fatalf("errors.As(wrappedHTTP, &HTTPError) = %#v", unwrappedHTTP)
+	}
+
+	// ctx.Error(0, structuredErr) extracts ErrorStatus, ErrorCode, ErrorMessage without losing cause
+	structured := &customStructuredErr{
+		status:  http.StatusTooManyRequests,
+		code:    "rate.limited",
+		message: "too many requests",
+		cause:   sentinel,
+	}
+	var zeroStatusErr error
+	app.Get("/structured", func(ctx *Context) error {
+		zeroStatusErr = ctx.Error(0, structured)
+		return zeroStatusErr
+	})
+	rec2 := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/structured", nil))
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("structured status = %d, want 429", rec2.Code)
+	}
+	if ErrorCode(zeroStatusErr) != "rate.limited" || ErrorMessage(zeroStatusErr) != "too many requests" {
+		t.Fatalf("code=%q message=%q", ErrorCode(zeroStatusErr), ErrorMessage(zeroStatusErr))
+	}
+	if !errors.Is(zeroStatusErr, sentinel) {
+		t.Fatal("zeroStatusErr lost wrapped sentinel")
 	}
 }

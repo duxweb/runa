@@ -246,6 +246,59 @@ func TestAuditCaptureInputFalseAndFormMasking(t *testing.T) {
 	}
 }
 
+func TestAuditProviderShutdownDrainsAsyncWrites(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var completed int
+	var mu sync.Mutex
+
+	writer := audit.FuncWriter(func(ctx context.Context, entry audit.Entry) error {
+		close(started)
+		<-release
+		mu.Lock()
+		completed++
+		mu.Unlock()
+		return nil
+	})
+
+	app := runtime.New()
+	app.Install(audit.Provider(audit.Config{Mode: audit.Async, Writer: writer}))
+	if err := app.Freeze(context.Background()); err != nil {
+		t.Fatalf("freeze: %v", err)
+	}
+
+	if err := audit.Write(context.Background(), audit.Config{
+		Mode:   audit.Async,
+		Writer: writer,
+	}, audit.Entry{Action: "shutdown.test"}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	<-started
+	shutdownDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		shutdownDone <- app.Shutdown(ctx)
+	}()
+
+	select {
+	case err := <-shutdownDone:
+		t.Fatalf("shutdown returned before async audit write drained: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(release)
+	if err := <-shutdownDone; err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if completed != 1 {
+		t.Fatalf("completed = %d, want 1", completed)
+	}
+}
+
 func newRouteApp() (*runtime.App, *route.Registry) {
 	app := runtime.New()
 	routes := route.New()

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -268,35 +267,30 @@ func (ctx *Context) File(name string) (*multipart.FileHeader, bool) {
 
 // Error creates a route-layer HTTP error.
 func (ctx *Context) Error(status int, value any, params ...core.Map) error {
-	var frames []runtime.Frame
-	if status >= http.StatusInternalServerError {
-		frames = captureFrames(1)
-	}
 	err := &HTTPError{
 		Status: status,
 		Params: firstMap(params...),
-		frames: frames,
 	}
 	switch typed := value.(type) {
 	case nil:
-		err.Message = http.StatusText(status)
+		err.Message = http.StatusText(err.ErrorStatus())
 	case string:
 		err.Message = typed
 	case error:
 		err.Cause = typed
-		err.Message = typed.Error()
+		if err.Status <= 0 {
+			err.Status = errorStatus(typed)
+		}
+		err.Message = errorMessage(typed)
 		if err.Params == nil {
-			var params interface{ ErrorParams() core.Map }
-			if errors.As(typed, &params) {
-				err.Params = params.ErrorParams()
-			}
+			err.Params = errorParams(typed)
 		}
-		var code interface{ ErrorCode() string }
-		if errors.As(typed, &code) {
-			err.Code = code.ErrorCode()
-		}
+		err.Code = explicitErrorCode(typed)
 	default:
 		err.Message = fmt.Sprint(typed)
+	}
+	if err.ErrorStatus() >= http.StatusInternalServerError {
+		err.frames = captureFrames(1)
 	}
 	return err
 }
