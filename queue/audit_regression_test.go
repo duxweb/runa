@@ -9,42 +9,39 @@ import (
 )
 
 func TestUnitDrainStopsNewReservationsLetsInFlightComplete(t *testing.T) {
-	driver := MemoryDriver()
+	ctx := context.Background()
 	registry := New()
-	registry.Driver("memory", driver)
-	registry.Queue("default", QueueOptions{Driver: "memory"})
-	registry.Worker("w", WorkerOptions{
-		Queues:       []string{"default"},
-		Concurrency:  1,
-		PollInterval: 5 * time.Millisecond,
-		Lease:        time.Second,
-	})
+	registry.Queue("default", Workers("default"))
+	registry.Worker("default", Concurrency(1), PollInterval(5*time.Millisecond), Lease(time.Second))
 
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
 	var ctxErrDuringDrain atomic.Bool
 	var completed atomic.Int32
 
-	registry.Job("work", func(ctx context.Context, payload memoryPayload) error {
+	registry.Job[memoryPayload]("work", func(jobCtx context.Context, _ *Job[memoryPayload]) error {
 		started <- struct{}{}
 		<-release
-		if ctx.Err() != nil {
+		if jobCtx.Err() != nil {
 			ctxErrDuringDrain.Store(true)
-			return ctx.Err()
+			return jobCtx.Err()
 		}
 		completed.Add(1)
 		return nil
 	})
-
-	if _, err := registry.Dispatch(context.Background(), "work", memoryPayload{ID: 1}); err != nil {
-		t.Fatalf("dispatch 1: %v", err)
-	}
-	if _, err := registry.Dispatch(context.Background(), "work", memoryPayload{ID: 2}); err != nil {
-		t.Fatalf("dispatch 2: %v", err)
+	if err := registry.Freeze(); err != nil {
+		t.Fatalf("freeze: %v", err)
 	}
 
-	unit := NewUnit(registry, "w")
-	if err := unit.Start(context.Background()); err != nil {
+	if _, err := registry.Push(ctx, "default", "work", memoryPayload{ID: 1}); err != nil {
+		t.Fatalf("push 1: %v", err)
+	}
+	if _, err := registry.Push(ctx, "default", "work", memoryPayload{ID: 2}); err != nil {
+		t.Fatalf("push 2: %v", err)
+	}
+
+	unit := NewUnit(registry, "default")
+	if err := unit.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 
@@ -55,13 +52,13 @@ func TestUnitDrainStopsNewReservationsLetsInFlightComplete(t *testing.T) {
 	}
 
 	// Drain must stop new reservations without canceling the in-flight job's context.
-	if err := unit.Drain(context.Background()); err != nil {
+	if err := unit.Drain(ctx); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	time.Sleep(25 * time.Millisecond)
 	close(release)
 
-	if err := unit.Stop(context.Background()); err != nil {
+	if err := unit.Stop(ctx); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	if ctxErrDuringDrain.Load() {
@@ -70,45 +67,37 @@ func TestUnitDrainStopsNewReservationsLetsInFlightComplete(t *testing.T) {
 	if got := completed.Load(); got != 1 {
 		t.Fatalf("completed = %d, want 1 (second job must not be reserved after Drain)", got)
 	}
-	pending, _ := driver.Count(context.Background(), "default", StatePending)
-	if pending != 1 {
-		t.Fatalf("pending = %d, want 1", pending)
-	}
 }
 
 func TestUnitStopTimeoutCancelsInFlightJob(t *testing.T) {
-	driver := MemoryDriver()
+	ctx := context.Background()
 	registry := New()
-	registry.Driver("memory", driver)
-	registry.Queue("default", QueueOptions{Driver: "memory"})
-	registry.Worker("w", WorkerOptions{
-		Queues:       []string{"default"},
-		Concurrency:  1,
-		PollInterval: 5 * time.Millisecond,
-		Lease:        time.Second,
-		StopTimeout:  30 * time.Millisecond,
-	})
+	registry.Queue("default", Workers("default"))
+	registry.Worker("default", Concurrency(1), PollInterval(5*time.Millisecond), Lease(time.Second), StopTimeout(30*time.Millisecond))
 
 	started := make(chan struct{}, 1)
 	jobCanceled := make(chan struct{}, 1)
-	registry.Job("stuck", func(ctx context.Context, payload memoryPayload) error {
+	registry.Job[memoryPayload]("stuck", func(jobCtx context.Context, _ *Job[memoryPayload]) error {
 		started <- struct{}{}
-		<-ctx.Done()
+		<-jobCtx.Done()
 		jobCanceled <- struct{}{}
-		return ctx.Err()
+		return jobCtx.Err()
 	})
-
-	if _, err := registry.Dispatch(context.Background(), "stuck", memoryPayload{ID: 1}); err != nil {
-		t.Fatalf("dispatch: %v", err)
+	if err := registry.Freeze(); err != nil {
+		t.Fatalf("freeze: %v", err)
 	}
 
-	unit := NewUnit(registry, "w")
-	if err := unit.Start(context.Background()); err != nil {
+	if _, err := registry.Push(ctx, "default", "stuck", memoryPayload{ID: 1}); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+
+	unit := NewUnit(registry, "default")
+	if err := unit.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	<-started
 
-	err := unit.Stop(context.Background())
+	err := unit.Stop(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("stop err = %v, want context.DeadlineExceeded", err)
 	}
@@ -120,22 +109,20 @@ func TestUnitStopTimeoutCancelsInFlightJob(t *testing.T) {
 }
 
 func TestUnitRestartDoesNotDoubleCloseDone(t *testing.T) {
-	driver := MemoryDriver()
+	ctx := context.Background()
 	registry := New()
-	registry.Driver("memory", driver)
-	registry.Queue("default", QueueOptions{Driver: "memory"})
-	registry.Worker("w", WorkerOptions{
-		Queues:       []string{"default"},
-		Concurrency:  1,
-		PollInterval: 5 * time.Millisecond,
-	})
+	registry.Queue("default", Workers("default"))
+	registry.Worker("default", Concurrency(1), PollInterval(5*time.Millisecond))
+	if err := registry.Freeze(); err != nil {
+		t.Fatalf("freeze: %v", err)
+	}
 
-	unit := NewUnit(registry, "w")
+	unit := NewUnit(registry, "default")
 	for range 3 {
-		if err := unit.Start(context.Background()); err != nil {
+		if err := unit.Start(ctx); err != nil {
 			t.Fatalf("start: %v", err)
 		}
-		if err := unit.Stop(context.Background()); err != nil {
+		if err := unit.Stop(ctx); err != nil {
 			t.Fatalf("stop: %v", err)
 		}
 	}

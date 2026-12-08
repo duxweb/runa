@@ -26,6 +26,29 @@
 
 ## 性能基准
 
+### 6 框架路由横向对比（`-benchmem`）
+
+测试环境：**Apple M4 Pro**（`darwin/arm64`），**Go 1.27.4**（`cd benchmarks/routerbench && GOWORK=off go test -bench=. -benchmem -run '^$' -benchtime=500ms -count=5`，5 次运行中位数）。Fiber 基于 `valyala/fasthttp`，其余 5 个框架均基于标准库 `net/http`；Laravel for Go（`v0.2.0`）使用 `Bare` 路由并配置 `APP_URL=http://example.com`。
+
+<p align="center">
+  <img src="assets/readme/benchmark-chart.svg" alt="Runa 6 框架 Go 路由性能基准对比 (-benchmem)" width="100%" />
+</p>
+
+| 场景 | Runa (`route`) | Gin (`v1.12.0`) | Echo (`v4.16.6`) | Chi (`v5.5.0`) | Fiber\* (`v2.52.16`) | Laravel for Go (`v0.2.0`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `StaticJSON` (`ns/op`) | **992.6** | 254.1 | 233.3 | 310.2 | 176.4 | 8,609.0 |
+| `StaticJSON` (`B/op` / `allocs`) | **753 B / 8** | 72 B / 3 | 88 B / 3 | 408 B / 4 | 56 B / 2 | 5,498 B / 79 |
+| `ParamRoute` (`ns/op`) | **756.9** | 503.6 | 526.6 | 1,340.0 | 420.0 | 15,762.0 |
+| `ParamRoute` (`B/op` / `allocs`) | **906 B / 13** | 160 B / 4 | 160 B / 4 | 817 B / 7 | 144 B / 3 | 5,622 B / 82 |
+| `MiddlewareChain` (`ns/op`) | **1,948.0** | 1,140.0 | 927.7 | 1,531.0 | 393.3 | 8,179.0 |
+| `MiddlewareChain` (`B/op` / `allocs`) | **1,226 B / 13** | 561 B / 8 | 593 B / 10 | 1,250 B / 14 | 192 B / 4 | 6,018 B / 86 |
+| `NotFound404` (`ns/op`) | **892.0** | 57.1 | 509.5 | 244.1 | 240.2 | 11,127.0 |
+| `NotFound404` (`B/op` / `allocs`) | **1,032 B / 24** | 0 B / 0 | 472 B / 9 | 416 B / 5 | 64 B / 3 | 15,282 B / 141 |
+
+> \* Fiber 使用 `fasthttp`（`fasthttp.RequestCtx`）而非 `net/http`。完整测试套件、正确性校验与分场景明细见 [`benchmarks/routerbench/README.md`](benchmarks/routerbench/README.md)。
+
+### Runa 核心微基准
+
 测试环境：**Apple M4 Pro**，**Go 1.27.4**（`go test -bench=. -benchmem -benchtime=500ms -count=3`）：
 
 | 基准项 | 延迟 (`ns/op`) | 内存 (`B/op`) | 分配次数 (`allocs/op`) | 说明 |

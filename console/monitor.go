@@ -707,15 +707,15 @@ func (store *MemoryMonitorStore) SQLLatencySeries(window time.Duration, points i
 	})
 }
 
-func accessTime(item AccessLog) time.Time        { return item.Time }
-func queueTime(item QueueSample) time.Time       { return item.Time }
-func jobTime(item JobLog) time.Time              { return item.Time }
-func messageTime(item MessageLog) time.Time      { return item.Time }
-func rpcTime(item RPCLog) time.Time              { return item.Time }
-func wsTime(item WSSample) time.Time             { return item.Time }
-func sqlTime(item database.SQLLog) time.Time     { return item.Time }
-func wsHub(item WSSample) string                 { return item.Hub }
-func isAccessError(item AccessLog) bool          { return item.Status >= 500 || item.Error != "" }
+func accessTime(item AccessLog) time.Time    { return item.Time }
+func queueTime(item QueueSample) time.Time   { return item.Time }
+func jobTime(item JobLog) time.Time          { return item.Time }
+func messageTime(item MessageLog) time.Time  { return item.Time }
+func rpcTime(item RPCLog) time.Time          { return item.Time }
+func wsTime(item WSSample) time.Time         { return item.Time }
+func sqlTime(item database.SQLLog) time.Time { return item.Time }
+func wsHub(item WSSample) string             { return item.Hub }
+func isAccessError(item AccessLog) bool      { return item.Status >= 500 || item.Error != "" }
 
 func recordItem[T any](store *MemoryMonitorStore, buf *ringBuffer[T], item T, timePtr func(*T) *time.Time) {
 	if store == nil {

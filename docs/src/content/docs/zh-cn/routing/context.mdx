@@ -59,8 +59,11 @@ route.Default().Get("/search/{category}", func(ctx *route.Context) error {
 return ctx.Text("ok")
 return ctx.HTML("<h1>ok</h1>")
 return ctx.JSON(runa.Map{"ok": true})
+return ctx.XML(payload)
 return ctx.Blob("application/octet-stream", body)
 ```
+
+`ctx.JSON` 与 `ctx.XML` 会先将响应编码到复用的内存缓冲区，成功后再写入响应头和状态码。如果序列化出错，不会向客户端写出半截 `200 OK` 响应，错误会完整交由 Runa 的错误处理管道渲染。
 
 设置状态码：
 

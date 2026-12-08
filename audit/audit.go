@@ -80,9 +80,9 @@ func (pool *asyncPool) drain(ctx context.Context) error {
 }
 
 var (
-	asyncPoolMu      sync.RWMutex
-	defaultPool      *asyncPool
-	defaultPoolOnce  sync.Once
+	asyncPoolMu     sync.RWMutex
+	defaultPool     *asyncPool
+	defaultPoolOnce sync.Once
 )
 
 func getAsyncPool(buffer int) *asyncPool {

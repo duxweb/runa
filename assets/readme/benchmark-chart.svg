@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-labelledby="chart-title chart-desc">
+  <title id="chart-title">Runa 6-Framework Go Router Benchmark Comparison (-benchmem)</title>
+  <desc id="chart-desc">Side-by-side 5-run median latency (ns/op) and memory (B/op) comparison of Runa, Gin, Echo, Chi, Fiber (fasthttp), and Laravel for Go on ParamRoute and StaticJSON.</desc>
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#111C33"/>
+    </linearGradient>
+    <linearGradient id="runa-bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="fiber-bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="440" rx="14" fill="url(#bg-grad)"/>
+  <rect x="1" y="1" width="1198" height="438" rx="13" fill="none" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="36" y="42" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="21" font-weight="700">6-Framework Go Router Benchmark (-benchmem)</text>
+  <text x="36" y="64" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5">Apple M4 Pro · Go 1.27.4 · 5-run median (-benchtime=500ms -count=5) · Lower latency &amp; memory is better</text>
+
+  <!-- Legend -->
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5" fill="#CBD5E1">
+    <rect x="748" y="32" width="12" height="12" rx="3" fill="#06B6D4"/>
+    <text x="766" y="42">Runa (net/http)</text>
+    <rect x="874" y="32" width="12" height="12" rx="3" fill="#64748B"/>
+    <text x="892" y="42">net/http routers</text>
+    <rect x="1000" y="32" width="12" height="12" rx="3" fill="#F59E0B"/>
+    <text x="1018" y="42">Fiber (fasthttp)</text>
+  </g>
+
+  <!-- Left Panel: ParamRoute -->
+  <rect x="36" y="84" width="552" height="314" rx="10" fill="#0B1222" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="56" y="112" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="700">ParamRoute  GET /api/users/42/posts/99</text>
+  <text x="56" y="130" fill="#64748B" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Path param extraction + JSON response · Runa is 1.77x faster than Chi, 20.8x faster than Laravel</text>
+
+  <!-- Left grid lines (scale: 0..1600 ns -> 0..270px; Laravel capped with break) -->
+  <g stroke="#1E293B" stroke-width="1" stroke-dasharray="3,3">
+    <line x1="156" y1="146" x2="156" y2="378"/>
+    <line x1="246" y1="146" x2="246" y2="378"/>
+    <line x1="336" y1="146" x2="336" y2="378"/>
+    <line x1="426" y1="146" x2="426" y2="378"/>
+  </g>
+
+  <!-- Left Bars (max linear width 270px = 1600 ns; 0.16875 px/ns) -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12">
+    <!-- Fiber: 420.0 ns -> 71px -->
+    <text x="146" y="168" text-anchor="end" fill="#F59E0B" font-weight="600">Fiber*</text>
+    <rect x="156" y="154" width="71" height="20" rx="4" fill="url(#fiber-bar)"/>
+    <text x="235" y="168" fill="#E2E8F0">420.0 ns · 144 B</text>
+
+    <!-- Gin: 503.6 ns -> 85px -->
+    <text x="146" y="206" text-anchor="end" fill="#CBD5E1">Gin</text>
+    <rect x="156" y="192" width="85" height="20" rx="4" fill="#64748B"/>
+    <text x="249" y="206" fill="#CBD5E1">503.6 ns · 160 B</text>
+
+    <!-- Echo: 526.6 ns -> 89px -->
+    <text x="146" y="244" text-anchor="end" fill="#CBD5E1">Echo</text>
+    <rect x="156" y="230" width="89" height="20" rx="4" fill="#64748B"/>
+    <text x="253" y="244" fill="#CBD5E1">526.6 ns · 160 B</text>
+
+    <!-- Runa: 756.9 ns -> 128px -->
+    <text x="146" y="282" text-anchor="end" fill="#22D3EE" font-weight="700">Runa</text>
+    <rect x="156" y="268" width="128" height="20" rx="4" fill="url(#runa-bar)"/>
+    <text x="292" y="282" fill="#22D3EE" font-weight="700">756.9 ns · 906 B</text>
+
+    <!-- Chi: 1340.0 ns -> 226px -->
+    <text x="146" y="320" text-anchor="end" fill="#CBD5E1">Chi</text>
+    <rect x="156" y="306" width="226" height="20" rx="4" fill="#64748B"/>
+    <text x="390" y="320" fill="#CBD5E1">1,340 ns · 817 B</text>
+
+    <!-- Laravel: 15762 ns -> capped 268px with scale-break -->
+    <text x="146" y="358" text-anchor="end" fill="#94A3B8">Laravel</text>
+    <rect x="156" y="344" width="268" height="20" rx="4" fill="#475569"/>
+    <path d="M398 342 L392 366 M405 342 L399 366" stroke="#0B1222" stroke-width="2.5"/>
+    <text x="432" y="358" fill="#F59E0B" font-weight="600">15,762 ns · 5.6 KB</text>
+  </g>
+
+  <!-- Right Panel: StaticJSON -->
+  <rect x="612" y="84" width="552" height="314" rx="10" fill="#0B1222" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="632" y="112" fill="#F8FAFC" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="700">StaticJSON  GET /api/ping</text>
+  <text x="632" y="130" fill="#64748B" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Static route + JSON serialization · Runa is 8.7x faster &amp; 7.3x less memory than Laravel</text>
+
+  <!-- Right grid lines (scale: 0..1200 ns -> 0..270px; Laravel capped with break) -->
+  <g stroke="#1E293B" stroke-width="1" stroke-dasharray="3,3">
+    <line x1="732" y1="146" x2="732" y2="378"/>
+    <line x1="822" y1="146" x2="822" y2="378"/>
+    <line x1="912" y1="146" x2="912" y2="378"/>
+    <line x1="1002" y1="146" x2="1002" y2="378"/>
+  </g>
+
+  <!-- Right Bars (max linear width 270px = 1200 ns; 0.225 px/ns) -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12">
+    <!-- Fiber: 176.4 ns -> 40px -->
+    <text x="722" y="168" text-anchor="end" fill="#F59E0B" font-weight="600">Fiber*</text>
+    <rect x="732" y="154" width="40" height="20" rx="4" fill="url(#fiber-bar)"/>
+    <text x="780" y="168" fill="#E2E8F0">176.4 ns · 56 B</text>
+
+    <!-- Echo: 233.3 ns -> 52px -->
+    <text x="722" y="206" text-anchor="end" fill="#CBD5E1">Echo</text>
+    <rect x="732" y="192" width="52" height="20" rx="4" fill="#64748B"/>
+    <text x="792" y="206" fill="#CBD5E1">233.3 ns · 88 B</text>
+
+    <!-- Gin: 254.1 ns -> 57px -->
+    <text x="722" y="244" text-anchor="end" fill="#CBD5E1">Gin</text>
+    <rect x="732" y="230" width="57" height="20" rx="4" fill="#64748B"/>
+    <text x="797" y="244" fill="#CBD5E1">254.1 ns · 72 B</text>
+
+    <!-- Chi: 310.2 ns -> 70px -->
+    <text x="722" y="282" text-anchor="end" fill="#CBD5E1">Chi</text>
+    <rect x="732" y="268" width="70" height="20" rx="4" fill="#64748B"/>
+    <text x="810" y="282" fill="#CBD5E1">310.2 ns · 408 B</text>
+
+    <!-- Runa: 992.6 ns -> 223px -->
+    <text x="722" y="320" text-anchor="end" fill="#22D3EE" font-weight="700">Runa</text>
+    <rect x="732" y="306" width="223" height="20" rx="4" fill="url(#runa-bar)"/>
+    <text x="963" y="320" fill="#22D3EE" font-weight="700">992.6 ns · 753 B</text>
+
+    <!-- Laravel: 8609 ns -> capped 268px with scale-break -->
+    <text x="722" y="358" text-anchor="end" fill="#94A3B8">Laravel</text>
+    <rect x="732" y="344" width="268" height="20" rx="4" fill="#475569"/>
+    <path d="M974 342 L968 366 M981 342 L975 366" stroke="#0B1222" stroke-width="2.5"/>
+    <text x="1008" y="358" fill="#F59E0B" font-weight="600">8,609 ns · 5.5 KB</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="36" y="422" fill="#64748B" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">* Fiber uses valyala/fasthttp (non-net/http). Laravel for Go v0.2.0 uses Bare routes with APP_URL=http://example.com. Scale break (//) indicates off-scale bar.</text>
+  <text x="1164" y="422" text-anchor="end" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">benchmarks/routerbench</text>
+</svg>

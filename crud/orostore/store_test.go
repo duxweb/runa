@@ -474,8 +474,8 @@ func TestOroStorePaginatedTree(t *testing.T) {
 			return query, nil
 		}).
 		Transform[storeNodeOutput](func(_ *crud.Context[storeNode], model *storeNode) storeNodeOutput {
-			return storeNodeOutput{ID: model.ID, Name: model.Name, ParentID: model.ParentID, Sort: model.Sort}
-		}).
+		return storeNodeOutput{ID: model.ID, Name: model.Name, ParentID: model.ParentID, Sort: model.Sort}
+	}).
 		Tree(crud.TreeOptions{ID: "id", ParentID: "parent_id", Children: "children", Paginate: true})
 
 	type treePayload struct {

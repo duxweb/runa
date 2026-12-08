@@ -151,6 +151,10 @@ if err := http.ListenAndServe(":8080", registry.Handler()); err != nil {
 
 这种方式只使用 `route`，不走 Runa 应用生命周期，适合非常小的实验或嵌入到已有 `net/http` 项目。
 
+## 路由表版本号
+
+`registry.Version()` 返回一个单调递增的 `uint64` 版本号，每当路由新增、覆盖或注销时自动递增。OpenAPI 文档缓存或开发期路由检视器可以直接比对 `registry.Version()` 来按需刷新快照，无需每次请求重复构建。
+
 ## 兜底路由与精确首页
 
 ```go

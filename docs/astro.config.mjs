@@ -54,6 +54,7 @@ export default defineConfig({
               items: [
                 { label: 'Overview', translations: { 'zh-CN': '概览' }, slug: 'guide' },
                 { label: 'Framework Comparison', translations: { 'zh-CN': '框架对比' }, slug: 'guide/comparison' },
+                { label: 'Performance & Benchmarks', translations: { 'zh-CN': '性能基准' }, slug: 'performance' },
                 { label: 'Installation', translations: { 'zh-CN': '安装' }, slug: 'guide/installation' },
                 { label: 'Quick Start: HTTP', translations: { 'zh-CN': '快速开始：HTTP' }, slug: 'guide/quick-start-http' },
                 { label: 'Quick Start: CLI', translations: { 'zh-CN': '快速开始：CLI' }, slug: 'guide/quick-start-cli' },

@@ -379,3 +379,4 @@ Job handlers receive `context.Context`. Pass it to database, cache, and external
 - `registry.Job[T](name, handler, options...)` registers a typed job.
 - `registry.Push(ctx, queue, job, payload, options...)` pushes a job.
 - `queue.NewUnit(registry, name)` creates a worker Host unit.
+- `unit.Drain(ctx)` gracefully stops reserving new jobs while allowing in-flight jobs to finish before `unit.Stop(ctx)` cancels remaining work.

@@ -378,3 +378,4 @@ HTTP handler 里不要直接做耗时任务。把任务推到 queue，再由 wor
 - `registry.Job[T](name, handler, options...)` 注册 typed job
 - `registry.Push(ctx, queue, job, payload, options...)` 推送任务
 - `queue.NewUnit(registry, name)` 创建 worker Host 单元
+- `unit.Drain(ctx)` 优雅停止拉取新任务，同时保留正在执行中的任务上下文直至完成，随后再由 `unit.Stop(ctx)` 等待退出或超时取消

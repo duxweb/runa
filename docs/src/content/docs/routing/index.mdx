@@ -151,6 +151,10 @@ if err := http.ListenAndServe(":8080", registry.Handler()); err != nil {
 
 This only uses `route` and does not enter the Runa application lifecycle. It fits very small experiments or embedding into an existing `net/http` project.
 
+## Route registry version
+
+`registry.Version()` returns a monotonically increasing `uint64` counter that increments whenever routes are added, replaced, or unregistered. Integrations such as OpenAPI document caches or dev-mode route inspectors can compare `registry.Version()` to invalidate cached snapshots without rebuilding on every request.
+
 ## Fallback routes and exact homepages
 
 ```go

@@ -41,7 +41,7 @@ func TestClosedClientSubscribeAndTouchDoNotWriteGhosts(t *testing.T) {
 	if !hub.register(client) {
 		t.Fatalf("register failed")
 	}
-	if err := client.Close(CloseNormal); err != nil {
+	if err := client.Close(CloseReason("normal")); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 

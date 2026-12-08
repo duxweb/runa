@@ -117,12 +117,12 @@ func (definition Define[Input, Output]) compile() (Info, error) {
 
 // Info is a compiled, invokable tool snapshot.
 type Info struct {
-	Name           string             `json:"name"`
-	Description    string             `json:"description"`
-	Permission     string             `json:"permission"`
-	Risk           Risk               `json:"risk"`
-	InputSchema    *Schema        `json:"inputSchema"`
-	OutputSchema   *Schema        `json:"outputSchema"`
+	Name           string  `json:"name"`
+	Description    string  `json:"description"`
+	Permission     string  `json:"permission"`
+	Risk           Risk    `json:"risk"`
+	InputSchema    *Schema `json:"inputSchema"`
+	OutputSchema   *Schema `json:"outputSchema"`
 	inputSchemaMap map[string]any
 	invoke         func(context.Context, json.RawMessage) (json.RawMessage, error)
 }

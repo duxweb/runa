@@ -26,6 +26,29 @@
 
 ## Benchmarks
 
+### 6-Framework Router Comparison (`-benchmem`)
+
+Measured on **Apple M4 Pro** (`darwin/arm64`), **Go 1.27.4** (`cd benchmarks/routerbench && GOWORK=off go test -bench=. -benchmem -run '^$' -benchtime=500ms -count=5`, 5-run median). Fiber runs on `valyala/fasthttp`; all other frameworks run on standard `net/http`. Laravel for Go (`v0.2.0`) uses `Bare` routes with `APP_URL=http://example.com`.
+
+<p align="center">
+  <img src="assets/readme/benchmark-chart.svg" alt="Runa 6-Framework Go Router Benchmark Comparison (-benchmem)" width="100%" />
+</p>
+
+| Scenario | Runa (`route`) | Gin (`v1.12.0`) | Echo (`v4.16.6`) | Chi (`v5.5.0`) | Fiber\* (`v2.52.16`) | Laravel for Go (`v0.2.0`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `StaticJSON` (`ns/op`) | **992.6** | 254.1 | 233.3 | 310.2 | 176.4 | 8,609.0 |
+| `StaticJSON` (`B/op` / `allocs`) | **753 B / 8** | 72 B / 3 | 88 B / 3 | 408 B / 4 | 56 B / 2 | 5,498 B / 79 |
+| `ParamRoute` (`ns/op`) | **756.9** | 503.6 | 526.6 | 1,340.0 | 420.0 | 15,762.0 |
+| `ParamRoute` (`B/op` / `allocs`) | **906 B / 13** | 160 B / 4 | 160 B / 4 | 817 B / 7 | 144 B / 3 | 5,622 B / 82 |
+| `MiddlewareChain` (`ns/op`) | **1,948.0** | 1,140.0 | 927.7 | 1,531.0 | 393.3 | 8,179.0 |
+| `MiddlewareChain` (`B/op` / `allocs`) | **1,226 B / 13** | 561 B / 8 | 593 B / 10 | 1,250 B / 14 | 192 B / 4 | 6,018 B / 86 |
+| `NotFound404` (`ns/op`) | **892.0** | 57.1 | 509.5 | 244.1 | 240.2 | 11,127.0 |
+| `NotFound404` (`B/op` / `allocs`) | **1,032 B / 24** | 0 B / 0 | 472 B / 9 | 416 B / 5 | 64 B / 3 | 15,282 B / 141 |
+
+> \* Fiber runs on `fasthttp` (`fasthttp.RequestCtx`) instead of `net/http`. Full harness, correctness tests, and per-scenario tables live in [`benchmarks/routerbench/README.md`](benchmarks/routerbench/README.md).
+
+### Runa Core Micro-Benchmarks
+
 Measured on **Apple M4 Pro**, **Go 1.27.4** (`go test -bench=. -benchmem -benchtime=500ms -count=3`):
 
 | Benchmark | Latency (`ns/op`) | Memory (`B/op`) | Allocations (`allocs/op`) | Notes |

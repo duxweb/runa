@@ -59,8 +59,11 @@ Common methods:
 return ctx.Text("ok")
 return ctx.HTML("<h1>ok</h1>")
 return ctx.JSON(runa.Map{"ok": true})
+return ctx.XML(payload)
 return ctx.Blob("application/octet-stream", body)
 ```
+
+`ctx.JSON` and `ctx.XML` encode into a pooled in-memory buffer before writing headers or status codes. If serialization fails, no partial `200 OK` response is flushed to the client, and the error flows cleanly to Runa's error handler.
 
 Set a status code:
 
