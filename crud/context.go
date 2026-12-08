@@ -168,7 +168,11 @@ func (c *Context[Model]) Filters() []filter.Value {
 		if value == "" {
 			continue
 		}
-		items = append(items, item.Parse(value))
+		parsed, ok := item.ParseOK(value)
+		if !ok {
+			continue
+		}
+		items = append(items, parsed)
 	}
 	c.filters = items
 	return append([]filter.Value(nil), c.filters...)

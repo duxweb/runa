@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/duxweb/oro"
@@ -530,5 +531,23 @@ func TestOroStorePaginatedTree(t *testing.T) {
 	decode(t, request(registry, http.MethodGet, "/nodes?keyword=B-Child", nil), &searched)
 	if total := int(searched.Meta["total"].(float64)); total != 1 || len(searched.Data) != 1 || searched.Data[0]["name"] != "B-Child-1" {
 		t.Fatalf("searched = %#v", searched)
+	}
+}
+
+func TestModelFieldValueNilEmbeddedPointerDoesNotPanic(t *testing.T) {
+	type Embedded struct {
+		ID int64
+	}
+	type Holder struct {
+		*Embedded
+		Name string
+	}
+	field, ok := reflect.TypeOf(Holder{}).FieldByName("ID")
+	if !ok {
+		t.Fatal("expected embedded ID field")
+	}
+	got := modelFieldValue(&Holder{Name: "nil-embedded"}, field.Index)
+	if got.IsValid() {
+		t.Fatalf("expected invalid reflect.Value for nil embedded pointer, got %#v", got)
 	}
 }

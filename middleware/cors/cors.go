@@ -20,20 +20,40 @@ type Config struct {
 	MaxAge        int
 }
 
+type compiledConfig struct {
+	config        Config
+	wildcard      bool
+	allowMethods  string
+	allowHeaders  string
+	exposeHeaders string
+	maxAge        string
+}
+
 // New creates CORS middleware.
 func New(configs ...Config) route.Middleware {
 	config := firstConfig(configs...)
+	compiled := compiledConfig{
+		config:        config,
+		wildcard:      slices.Contains(config.AllowOrigins, "*"),
+		allowMethods:  strings.Join(config.AllowMethods, ", "),
+		allowHeaders:  strings.Join(config.AllowHeaders, ", "),
+		exposeHeaders: strings.Join(config.ExposeHeaders, ", "),
+	}
+	if config.MaxAge > 0 {
+		compiled.maxAge = strconv.Itoa(config.MaxAge)
+	}
 	return func(next route.Handler) route.Handler {
 		return func(ctx *route.Context) error {
 			if config.Next != nil && config.Next(ctx) {
 				return next(ctx)
 			}
+			addVaryOrigin(ctx.Response().Header())
 			origin := ctx.Header[string]("Origin")
 			if origin == "" {
 				return next(ctx)
 			}
 			if allowedOrigin(origin, config.AllowOrigins) {
-				applyHeaders(ctx, origin, config)
+				applyHeaders(ctx, origin, compiled)
 			}
 			if ctx.Request().Method == http.MethodOptions && ctx.Header[string]("Access-Control-Request-Method") != "" {
 				ctx.Response().WriteHeader(http.StatusNoContent)
@@ -82,28 +102,37 @@ func allowedOrigin(origin string, allowed []string) bool {
 	return false
 }
 
-func applyHeaders(ctx *route.Context, origin string, config Config) {
+func addVaryOrigin(header http.Header) {
+	for _, existing := range header.Values("Vary") {
+		for _, token := range strings.Split(existing, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "Origin") {
+				return
+			}
+		}
+	}
+	header.Add("Vary", "Origin")
+}
+
+func applyHeaders(ctx *route.Context, origin string, compiled compiledConfig) {
 	header := ctx.Response().Header()
-	wildcard := slices.Contains(config.AllowOrigins, "*")
-	if wildcard && !config.Credentials {
+	if compiled.wildcard && !compiled.config.Credentials {
 		header.Set("Access-Control-Allow-Origin", "*")
-	} else if !wildcard {
+	} else {
 		header.Set("Access-Control-Allow-Origin", origin)
-		header.Add("Vary", "Origin")
 	}
-	if len(config.AllowMethods) > 0 {
-		header.Set("Access-Control-Allow-Methods", strings.Join(config.AllowMethods, ", "))
+	if compiled.allowMethods != "" {
+		header.Set("Access-Control-Allow-Methods", compiled.allowMethods)
 	}
-	if len(config.AllowHeaders) > 0 {
-		header.Set("Access-Control-Allow-Headers", strings.Join(config.AllowHeaders, ", "))
+	if compiled.allowHeaders != "" {
+		header.Set("Access-Control-Allow-Headers", compiled.allowHeaders)
 	}
-	if len(config.ExposeHeaders) > 0 {
-		header.Set("Access-Control-Expose-Headers", strings.Join(config.ExposeHeaders, ", "))
+	if compiled.exposeHeaders != "" {
+		header.Set("Access-Control-Expose-Headers", compiled.exposeHeaders)
 	}
-	if config.Credentials && !wildcard {
+	if compiled.config.Credentials {
 		header.Set("Access-Control-Allow-Credentials", "true")
 	}
-	if config.MaxAge > 0 {
-		header.Set("Access-Control-Max-Age", strconv.Itoa(config.MaxAge))
+	if compiled.maxAge != "" {
+		header.Set("Access-Control-Max-Age", compiled.maxAge)
 	}
 }

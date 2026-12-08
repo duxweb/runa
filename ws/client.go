@@ -130,11 +130,14 @@ func (client *Client) close(status websocket.StatusCode, reason string) error {
 		close(client.done)
 		client.hub.unregister(client)
 		if client.conn != nil {
-			client.conn.CloseNow()
+			if status == 0 {
+				status = websocket.StatusNormalClosure
+			}
+			if err := client.conn.Close(status, reason); err != nil {
+				_ = client.conn.CloseNow()
+			}
 		}
 	})
-	_ = status
-	_ = reason
 	return nil
 }
 

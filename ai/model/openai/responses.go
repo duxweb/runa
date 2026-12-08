@@ -357,7 +357,8 @@ func streamResponsesSSE(body io.Reader, writer *schema.StreamWriter[*schema.Mess
 			Message     string              `json:"message"`
 		}
 		if err := json.Unmarshal([]byte(raw), &frame); err != nil {
-			return true
+			writer.Send(nil, fmt.Errorf("openai-responses: invalid sse json: %w", err))
+			return false
 		}
 		kind := frame.Type
 		if kind == "" {

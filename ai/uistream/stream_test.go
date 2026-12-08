@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/schema"
@@ -152,5 +153,56 @@ func TestMessagesConvertsEinoHistoryAndMetadata(t *testing.T) {
 	}
 	if unfinished[1].Parts[0]["status"] != "pending" {
 		t.Fatalf("approval-waiting tool call = %#v", unfinished[1].Parts[0])
+	}
+}
+
+func TestWriteResponseHonorsContextCancelDuringEventWait(t *testing.T) {
+	iterator, generator := adk.NewAsyncIteratorPair[*adk.AgentEvent]()
+	defer generator.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- WriteResponse(httptest.NewRecorder(), ctx, iterator, StreamOptions{})
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("WriteResponse stalled after context cancellation during event wait")
+	}
+}
+
+func TestWriteResponseHonorsContextCancelDuringMessageStream(t *testing.T) {
+	sr, sw := schema.Pipe[*schema.Message](1)
+	defer sw.Close()
+	iterator, generator := adk.NewAsyncIteratorPair[*adk.AgentEvent]()
+	generator.Send(&adk.AgentEvent{
+		Output: &adk.AgentOutput{
+			MessageOutput: &adk.MessageVariant{
+				Role:          schema.Assistant,
+				IsStreaming:   true,
+				MessageStream: sr,
+			},
+		},
+	})
+	defer generator.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- WriteResponse(httptest.NewRecorder(), ctx, iterator, StreamOptions{})
+	}()
+	time.Sleep(15 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("WriteResponse stalled after context cancellation during message stream")
 	}
 }

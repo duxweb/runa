@@ -112,3 +112,63 @@ func TestTimeoutNextSkips(t *testing.T) {
 		t.Fatalf("status = %d", response.Code)
 	}
 }
+
+func TestTimeoutLateHeaderScopeAndWriteErrorNoRace(t *testing.T) {
+	registry := route.New()
+	group := route.NewGroup(registry, "")
+	group.Use(New(Config{Timeout: 5 * time.Millisecond, Message: "timed out"}))
+	done := make(chan error, 1)
+	group.Get("/", func(ctx *route.Context) error {
+		ctx.Locals("before", "ok")
+		h := ctx.Response().Header()
+		h.Set("X-Before", "1")
+		time.Sleep(25 * time.Millisecond)
+		h.Set("X-After", "2")
+		ctx.Locals("after", "late")
+		_, writeErr := ctx.Response().Write([]byte("late"))
+		done <- writeErr
+		return nil
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, request)
+
+	writeErr := <-done
+	if !errors.Is(writeErr, http.ErrHandlerTimeout) {
+		t.Fatalf("late write err = %v, want http.ErrHandlerTimeout", writeErr)
+	}
+	if response.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status = %d", response.Code)
+	}
+	if response.Body.String() != "timed out" {
+		t.Fatalf("body = %q", response.Body.String())
+	}
+}
+
+func TestTimeoutSupportsFlusherAndUnwrap(t *testing.T) {
+	registry := route.New()
+	group := route.NewGroup(registry, "")
+	group.Use(New(Config{Timeout: time.Second}))
+	group.Get("/sse", func(ctx *route.Context) error {
+		ctx.Response().Header().Set("Content-Type", "text/event-stream")
+		if _, err := ctx.Response().Write([]byte("data: hi\n\n")); err != nil {
+			return err
+		}
+		if err := http.NewResponseController(ctx.Response()).Flush(); err != nil {
+			return err
+		}
+		return nil
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/sse", nil)
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK || !response.Flushed {
+		t.Fatalf("status=%d flushed=%v", response.Code, response.Flushed)
+	}
+	if response.Body.String() != "data: hi\n\n" {
+		t.Fatalf("body = %q", response.Body.String())
+	}
+}

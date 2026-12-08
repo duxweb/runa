@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -95,11 +96,12 @@ func (auth apiKeyAuth) Authenticate(ctx any) (*Info, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid api key")
 	}
-	if data == nil {
-		data = make(core.Map)
+	cloned := core.CloneMap(data)
+	if cloned == nil {
+		cloned = make(core.Map)
 	}
-	data["token"] = token
-	return &Info{Method: MethodAPIKey, Data: data}, nil
+	cloned["token"] = token
+	return &Info{Method: MethodAPIKey, Data: cloned}, nil
 }
 
 type jwtAuth struct {
@@ -178,7 +180,9 @@ func parseJWT(token string, secret []byte) (core.Map, error) {
 		return nil, err
 	}
 	var claims core.Map
-	if err := json.Unmarshal(payload, &claims); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(&claims); err != nil {
 		return nil, err
 	}
 	now := core.Now().Unix()
@@ -210,8 +214,13 @@ func numericClaim(value any) (int64, bool) {
 	case float64:
 		return int64(typed), true
 	case json.Number:
-		parsed, err := typed.Int64()
-		return parsed, err == nil
+		if parsed, err := typed.Int64(); err == nil {
+			return parsed, true
+		}
+		if parsed, err := typed.Float64(); err == nil {
+			return int64(parsed), true
+		}
+		return 0, false
 	default:
 		return core.CastOK[int64](typed)
 	}

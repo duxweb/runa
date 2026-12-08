@@ -75,7 +75,7 @@ func TestCORSRejectsOrigin(t *testing.T) {
 	}
 }
 
-func TestCORSWildcardCredentialsDoesNotReflectOrigin(t *testing.T) {
+func TestCORSWildcardCredentialsReflectsOrigin(t *testing.T) {
 	registry := route.New()
 	group := route.NewGroup(registry, "")
 	group.Use(New(Config{AllowOrigins: []string{"*"}, Credentials: true}))
@@ -84,15 +84,41 @@ func TestCORSWildcardCredentialsDoesNotReflectOrigin(t *testing.T) {
 	})
 
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
-	request.Header.Set("Origin", "https://evil.example.com")
+	request.Header.Set("Origin", "https://app.example.com")
 	response := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(response, request)
 
-	if response.Header().Get("Access-Control-Allow-Origin") != "" {
+	if response.Header().Get("Access-Control-Allow-Origin") != "https://app.example.com" {
 		t.Fatalf("allow origin = %q", response.Header().Get("Access-Control-Allow-Origin"))
 	}
-	if response.Header().Get("Access-Control-Allow-Credentials") != "" {
+	if response.Header().Get("Access-Control-Allow-Credentials") != "true" {
 		t.Fatalf("credentials = %q", response.Header().Get("Access-Control-Allow-Credentials"))
+	}
+	if response.Header().Get("Vary") != "Origin" {
+		t.Fatalf("vary = %q", response.Header().Get("Vary"))
+	}
+}
+
+func TestCORSAlwaysSetsVaryOrigin(t *testing.T) {
+	registry := route.New()
+	group := route.NewGroup(registry, "")
+	group.Use(New(Config{AllowOrigins: []string{"https://admin.example.com"}}))
+	group.Get("/", func(ctx *route.Context) error {
+		return ctx.Status(http.StatusOK).Text("ok")
+	})
+
+	respNoOrigin := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(respNoOrigin, httptest.NewRequest(http.MethodGet, "/", nil))
+	if respNoOrigin.Header().Get("Vary") != "Origin" {
+		t.Fatalf("missing origin vary = %q", respNoOrigin.Header().Get("Vary"))
+	}
+
+	reqRejected := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqRejected.Header.Set("Origin", "https://evil.example.com")
+	respRejected := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(respRejected, reqRejected)
+	if respRejected.Header().Get("Vary") != "Origin" {
+		t.Fatalf("rejected origin vary = %q", respRejected.Header().Get("Vary"))
 	}
 }
 

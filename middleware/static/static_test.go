@@ -87,3 +87,24 @@ func TestStaticDirectoryIndexDisabledByDefault(t *testing.T) {
 		t.Fatalf("status = %d body=%q", response.Code, response.Body.String())
 	}
 }
+
+func TestStaticNilRootDoesNotExposeWorkingDir(t *testing.T) {
+	registry := route.New()
+	group := route.NewGroup(registry, "")
+	group.Use(New())
+	group.Get("/static.go", func(ctx *route.Context) error {
+		return ctx.Status(http.StatusOK).Text("passthrough")
+	})
+
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/static.go", nil))
+	if response.Code != http.StatusOK || response.Body.String() != "passthrough" {
+		t.Fatalf("expected passthrough, got status=%d body=%q", response.Code, response.Body.String())
+	}
+
+	missing := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/static_test.go", nil))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when Root is nil and no route matches, got status=%d", missing.Code)
+	}
+}

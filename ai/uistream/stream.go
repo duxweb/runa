@@ -65,7 +65,14 @@ func WriteResponse(w http.ResponseWriter, ctx context.Context, events *adk.Async
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", encoded); err != nil {
 			return err
 		}
-		_ = controller.Flush()
+		if err := controller.Flush(); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !errors.Is(err, http.ErrNotSupported) {
+				return err
+			}
+		}
 		return nil
 	}
 	start := map[string]any{"type": "start", "messageId": options.MessageID}
@@ -89,13 +96,42 @@ func WriteResponse(w http.ResponseWriter, ctx context.Context, events *adk.Async
 		_ = controller.Flush()
 	}()
 	finishReason := "stop"
+	type eventResult struct {
+		event *adk.AgentEvent
+		ok    bool
+	}
+	eventCh := make(chan eventResult)
+	pumpStop := make(chan struct{})
+	go func() {
+		defer close(eventCh)
+		for {
+			event, ok := events.Next()
+			select {
+			case eventCh <- eventResult{event: event, ok: ok}:
+				if !ok {
+					return
+				}
+			case <-pumpStop:
+				return
+			}
+		}
+	}()
+	defer close(pumpStop)
+
+eventLoop:
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		event, ok := events.Next()
-		if !ok {
-			break
+		var event *adk.AgentEvent
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case res, open := <-eventCh:
+			if !open || !res.ok {
+				break eventLoop
+			}
+			event = res.event
 		}
 		if event == nil {
 			continue
@@ -108,7 +144,7 @@ func WriteResponse(w http.ResponseWriter, ctx context.Context, events *adk.Async
 			var err error
 			if variant.IsStreaming {
 				var message *schema.Message
-				textOpen, reasoningOpen, message, err = writeMessageStream(write, variant.MessageStream, variant.Role, variant.ToolName, textID, reasoningID, textOpen, reasoningOpen)
+				textOpen, reasoningOpen, message, err = writeMessageStream(ctx, write, variant.MessageStream, variant.Role, variant.ToolName, textID, reasoningID, textOpen, reasoningOpen)
 				if err == nil && message != nil && options.OnMessage != nil {
 					err = options.OnMessage(message)
 				}
@@ -164,7 +200,14 @@ func WriteResponse(w http.ResponseWriter, ctx context.Context, events *adk.Async
 	}
 	_, err := io.WriteString(w, "data: [DONE]\n\n")
 	if err == nil {
-		_ = controller.Flush()
+		if flushErr := controller.Flush(); flushErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !errors.Is(flushErr, http.ErrNotSupported) {
+				return flushErr
+			}
+		}
 	}
 	return err
 }
@@ -253,19 +296,51 @@ func Messages(history []*schema.Message) []Message {
 	return result
 }
 
-func writeMessageStream(write func(map[string]any) error, stream *schema.StreamReader[*schema.Message], role schema.RoleType, toolName, textID, reasoningID string, textOpen, reasoningOpen bool) (bool, bool, *schema.Message, error) {
+func writeMessageStream(ctx context.Context, write func(map[string]any) error, stream *schema.StreamReader[*schema.Message], role schema.RoleType, toolName, textID, reasoningID string, textOpen, reasoningOpen bool) (bool, bool, *schema.Message, error) {
 	if stream == nil {
 		return textOpen, reasoningOpen, nil, nil
 	}
-	defer stream.Close()
-	var messageChunks []*schema.Message
-	for {
-		message, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			break
+	type chunkResult struct {
+		msg *schema.Message
+		err error
+	}
+	chunkCh := make(chan chunkResult)
+	stop := make(chan struct{})
+	go func() {
+		defer close(chunkCh)
+		defer stream.Close()
+		for {
+			msg, err := stream.Recv()
+			select {
+			case chunkCh <- chunkResult{msg: msg, err: err}:
+				if err != nil {
+					return
+				}
+			case <-stop:
+				return
+			}
 		}
-		if err != nil {
+	}()
+	defer close(stop)
+
+	var messageChunks []*schema.Message
+chunkLoop:
+	for {
+		if err := ctx.Err(); err != nil {
 			return textOpen, reasoningOpen, nil, err
+		}
+		var message *schema.Message
+		select {
+		case <-ctx.Done():
+			return textOpen, reasoningOpen, nil, ctx.Err()
+		case res, open := <-chunkCh:
+			if !open || errors.Is(res.err, io.EOF) {
+				break chunkLoop
+			}
+			if res.err != nil {
+				return textOpen, reasoningOpen, nil, res.err
+			}
+			message = res.msg
 		}
 		if message == nil {
 			continue

@@ -326,4 +326,54 @@ func wsURL(base string, path string) string {
 	return "ws" + strings.TrimPrefix(base, "http") + path
 }
 
+func TestClientGracefulCloseDeliversStatusAndReason(t *testing.T) {
+	hub := New("close-test", Config{})
+	app := runtime.New()
+	routes := route.New()
+	app.Install(route.Provider(route.UseRegistry(routes)))
+	Mount(routes.Group("/ws"), hub)
+	if err := app.Freeze(context.Background()); err != nil {
+		t.Fatalf("freeze: %v", err)
+	}
+	server := httptest.NewServer(routes.Handler())
+	defer server.Close()
+
+	conn, _, err := websocket.Dial(context.Background(), wsURL(server.URL, "/ws"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseNow()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && len(hub.Clients()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	clients := hub.Clients()
+	if len(clients) != 1 {
+		t.Fatalf("clients = %#v", clients)
+	}
+
+	readErrCh := make(chan error, 1)
+	go func() {
+		_, _, readErr := conn.Read(context.Background())
+		readErrCh <- readErr
+	}()
+
+	if err := hub.Kick(clients[0].ID, CloseReason("kicked")); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+
+	select {
+	case readErr := <-readErrCh:
+		if status := websocket.CloseStatus(readErr); status != websocket.StatusNormalClosure {
+			t.Fatalf("close status = %v (err=%v), want %v", status, readErr, websocket.StatusNormalClosure)
+		}
+		if !strings.Contains(readErr.Error(), "kicked") {
+			t.Fatalf("close err = %v, want reason 'kicked'", readErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for graceful close frame")
+	}
+}
+
 var _ = http.MethodGet

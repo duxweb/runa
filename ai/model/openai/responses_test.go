@@ -107,3 +107,65 @@ func TestResponsesDriverStreamAndGenerate(t *testing.T) {
 		t.Fatalf("expected upstream error, got %v", err)
 	}
 }
+
+func TestResponsesDriverSurfacesMalformedSSEJSON(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, ": keepalive\n\n")
+		fmt.Fprint(w, "event: response.output_text.delta\ndata: {not-valid-json\n\n")
+	}))
+	defer server.Close()
+
+	model, err := (ResponsesDriver{}).NewChatModel(context.Background(), ai.ModelConfig{
+		Protocol: "openai-responses",
+		Model:    "gpt-5.2-codex",
+		APIKey:   "sk-test",
+		BaseURL:  server.URL + "/v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, err := model.Stream(context.Background(), []*schema.Message{schema.UserMessage("Hi")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sr.Close()
+
+	_, recvErr := sr.Recv()
+	if recvErr == nil || !strings.Contains(recvErr.Error(), "invalid sse json") {
+		t.Fatalf("expected malformed sse json error, got %v", recvErr)
+	}
+}
+
+func TestResponsesDriverAllowsKeepaliveAndDone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, ": keepalive\n\n")
+		fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	model, err := (ResponsesDriver{}).NewChatModel(context.Background(), ai.ModelConfig{
+		Protocol: "openai-responses",
+		Model:    "gpt-5.2-codex",
+		APIKey:   "sk-test",
+		BaseURL:  server.URL + "/v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, err := model.Stream(context.Background(), []*schema.Message{schema.UserMessage("Hi")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sr.Close()
+
+	chunk, recvErr := sr.Recv()
+	if recvErr != nil || chunk.Content != "ok" {
+		t.Fatalf("chunk=%#v err=%v", chunk, recvErr)
+	}
+	if _, eof := sr.Recv(); eof != io.EOF {
+		t.Fatalf("expected EOF after [DONE], got %v", eof)
+	}
+}

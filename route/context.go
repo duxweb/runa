@@ -115,6 +115,40 @@ func (ctx *Context) Meta[T any](key string, fallback ...T) T {
 // Scope returns the request scope.
 func (ctx *Context) Scope() *scope.Scope { return ctx.scope }
 
+// Clone returns a shallow copy of the context bound to a new response writer, request, and isolated scope.
+func (ctx *Context) Clone(writer http.ResponseWriter, request *http.Request, childScope *scope.Scope) *Context {
+	cloned := *ctx
+	if childScope == nil {
+		var baseCtx context.Context
+		if request != nil {
+			baseCtx = request.Context()
+		}
+		kind := scope.HTTP
+		if ctx.scope != nil {
+			kind = ctx.scope.Kind()
+		}
+		childScope = scope.New(baseCtx, kind)
+	}
+	if ctx.scope != nil && ctx.scope != childScope {
+		for key, value := range ctx.scope.Locals() {
+			childScope.Set(key, value)
+		}
+	}
+	if request != nil {
+		request = request.WithContext(scope.WithContext(request.Context(), childScope))
+		childScope.SetContext(request.Context())
+	}
+	cloned.writer = writer
+	cloned.request = request
+	cloned.scope = childScope
+	if len(ctx.savers) > 0 {
+		cloned.savers = append([]func(context.Context) error(nil), ctx.savers...)
+	} else {
+		cloned.savers = nil
+	}
+	return &cloned
+}
+
 // ViewDomain sets the request-local default view domain.
 func (ctx *Context) ViewDomain(name string) *Context {
 	ctx.viewDomain = name
@@ -386,9 +420,6 @@ func (ctx *Context) SendStream(reader io.Reader, contentType ...string) error {
 func (ctx *Context) SendFile(path string) error {
 	if err := ctx.saveSessions(); err != nil {
 		return err
-	}
-	if ctx.status > 0 {
-		ctx.writer.WriteHeader(ctx.status)
 	}
 	http.ServeFile(ctx.writer, ctx.request, path)
 	return nil

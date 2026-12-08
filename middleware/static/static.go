@@ -19,9 +19,19 @@ type Config struct {
 // New creates static file middleware.
 func New(configs ...Config) route.Middleware {
 	config := firstConfig(configs...)
-	server := http.FileServer(config.Root)
+	var server http.Handler
+	if config.Root != nil {
+		server = http.FileServer(config.Root)
+	}
 	return func(next route.Handler) route.Handler {
 		return func(ctx *route.Context) error {
+			if config.Root == nil {
+				if next != nil {
+					return next(ctx)
+				}
+				http.NotFound(ctx.Response(), ctx.Request())
+				return nil
+			}
 			if config.Next != nil && config.Next(ctx) {
 				return next(ctx)
 			}
@@ -63,7 +73,7 @@ func New(configs ...Config) route.Middleware {
 }
 
 func firstConfig(configs ...Config) Config {
-	config := Config{Root: http.Dir("."), Path: "/"}
+	config := Config{Path: "/"}
 	if len(configs) > 0 {
 		provided := configs[0]
 		if provided.Next != nil {

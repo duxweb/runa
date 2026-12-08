@@ -1,10 +1,13 @@
 package route
 
 import (
+	"bytes"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -314,5 +317,100 @@ func TestContextInputBindsFileSlice(t *testing.T) {
 	registry.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusOK || response.Body.String() != "files" {
 		t.Fatalf("response = %d %q", response.Code, response.Body.String())
+	}
+}
+
+type singleReadBody struct {
+	reader *bytes.Reader
+	reads  int
+}
+
+func (b *singleReadBody) Read(p []byte) (int, error) {
+	b.reads++
+	return b.reader.Read(p)
+}
+
+func (b *singleReadBody) Close() error { return nil }
+
+func TestContextInputReadsBodyOnceForJSONAndBodyTag(t *testing.T) {
+	type combinedInput struct {
+		Title string       `json:"title"`
+		Raw   core.JSONRaw `body:"json"`
+	}
+	registry := New()
+	group := NewGroup(registry, "")
+	group.Post("/combined", func(ctx *Context) error {
+		input, err := ctx.Input[combinedInput]()
+		if err != nil {
+			return err
+		}
+		if input.Title != "Runa" || string(input.Raw) != `{"title":"Runa"}` {
+			t.Fatalf("input = %#v raw=%q", input, string(input.Raw))
+		}
+		return ctx.Status(http.StatusOK).Text("ok")
+	})
+
+	payload := []byte(`{"title":"Runa"}`)
+	body := &singleReadBody{reader: bytes.NewReader(payload)}
+	request := httptest.NewRequest(http.MethodPost, "/combined", body)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q", response.Code, response.Body.String())
+	}
+	if body.reads > 2 {
+		t.Fatalf("body read %d times, expected single bounded read", body.reads)
+	}
+}
+
+func TestContextInputRejectsOversizedBody(t *testing.T) {
+	type bigInput struct {
+		Title string `json:"title"`
+	}
+	registry := New()
+	group := NewGroup(registry, "")
+	group.Post("/big", func(ctx *Context) error {
+		_, err := ctx.Input[bigInput]()
+		return err
+	})
+
+	oversized := bytes.Repeat([]byte("a"), int(defaultMaxBodyBytes)+16)
+	request := httptest.NewRequest(http.MethodPost, "/big", bytes.NewReader(oversized))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for oversized body, got %d %q", response.Code, response.Body.String())
+	}
+}
+
+func TestSendFilePreservesRangeAndNotFound(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "sample.txt")
+	if err := os.WriteFile(filePath, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry := New()
+	group := NewGroup(registry, "")
+	group.Get("/file", func(ctx *Context) error {
+		return ctx.Status(http.StatusAccepted).SendFile(filePath)
+	})
+	group.Get("/missing", func(ctx *Context) error {
+		return ctx.Status(http.StatusOK).SendFile(filepath.Join(dir, "nope.txt"))
+	})
+
+	rangeReq := httptest.NewRequest(http.MethodGet, "/file", nil)
+	rangeReq.Header.Set("Range", "bytes=0-3")
+	rangeResp := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(rangeResp, rangeReq)
+	if rangeResp.Code != http.StatusPartialContent || rangeResp.Body.String() != "0123" {
+		t.Fatalf("range status=%d body=%q", rangeResp.Code, rangeResp.Body.String())
+	}
+
+	missingResp := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(missingResp, httptest.NewRequest(http.MethodGet, "/missing", nil))
+	if missingResp.Code != http.StatusNotFound {
+		t.Fatalf("missing status=%d", missingResp.Code)
 	}
 }

@@ -3,6 +3,7 @@ package route
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -14,6 +15,15 @@ import (
 	"github.com/duxweb/runa/core"
 	"github.com/duxweb/runa/validate"
 )
+
+const defaultMaxBodyBytes int64 = 32 << 20 // 32 MiB
+
+var errBodyTooLarge = errors.New("request body exceeds maximum allowed size")
+
+type bodyReadCache struct {
+	body   []byte
+	loaded bool
+}
 
 // InputValidator is implemented by inputs that define validation rules.
 type InputValidator interface {
@@ -60,19 +70,20 @@ func (ctx *Context) Validate(input any) error {
 }
 
 func (ctx *Context) bindStruct(value reflect.Value) error {
-	if err := ctx.bindJSONBody(value); err != nil {
+	var cache bodyReadCache
+	if err := ctx.bindJSONBody(value, &cache); err != nil {
 		return err
 	}
-	return ctx.bindFields(value)
+	return ctx.bindFields(value, &cache)
 }
 
-func (ctx *Context) bindFields(value reflect.Value) error {
+func (ctx *Context) bindFields(value reflect.Value, cache *bodyReadCache) error {
 	valueType := value.Type()
 	for i := 0; i < value.NumField(); i++ {
 		field := value.Field(i)
 		fieldType := valueType.Field(i)
 		if fieldType.Anonymous && field.Kind() == reflect.Struct && !hasBindingTag(fieldType) {
-			if err := ctx.bindFields(field); err != nil {
+			if err := ctx.bindFields(field, cache); err != nil {
 				return err
 			}
 			continue
@@ -81,7 +92,7 @@ func (ctx *Context) bindFields(value reflect.Value) error {
 			continue
 		}
 		if isBodyField(fieldType) {
-			if err := ctx.bindBodyField(field, fieldType); err != nil {
+			if err := ctx.bindBodyField(field, fieldType, cache); err != nil {
 				return err
 			}
 			continue
@@ -93,7 +104,7 @@ func (ctx *Context) bindFields(value reflect.Value) error {
 			continue
 		}
 		if field.Kind() == reflect.Struct && !hasBindingTag(fieldType) {
-			if err := ctx.bindFields(field); err != nil {
+			if err := ctx.bindFields(field, cache); err != nil {
 				return err
 			}
 			continue
@@ -198,18 +209,42 @@ func (ctx *Context) valueFromTag(source string, name string) (string, bool) {
 	}
 }
 
-func (ctx *Context) bindJSONBody(value reflect.Value) error {
+func (ctx *Context) readBoundedBody(cache *bodyReadCache) ([]byte, error) {
+	if cache != nil && cache.loaded {
+		return cache.body, nil
+	}
+	if ctx.request == nil || ctx.request.Body == nil {
+		return nil, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(ctx.request.Body, defaultMaxBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > defaultMaxBodyBytes {
+		return nil, errBodyTooLarge
+	}
+	ctx.request.Body = io.NopCloser(bytes.NewReader(body))
+	if cache != nil {
+		cache.body = body
+		cache.loaded = true
+	}
+	return body, nil
+}
+
+func (ctx *Context) bindJSONBody(value reflect.Value, cache *bodyReadCache) error {
 	if ctx.request == nil || ctx.request.Body == nil || !strings.Contains(ctx.request.Header.Get("Content-Type"), "application/json") {
 		return nil
 	}
 	if !hasJSONFields(value.Type()) {
 		return nil
 	}
-	body, err := io.ReadAll(ctx.request.Body)
+	body, err := ctx.readBoundedBody(cache)
 	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			return validate.Invalid(validate.FieldError{Code: "body_too_large", Message: errBodyTooLarge.Error()})
+		}
 		return validate.Invalid(validate.FieldError{Code: "body", Message: "failed to read request body"})
 	}
-	ctx.request.Body = io.NopCloser(bytes.NewReader(body))
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
 	}
@@ -255,7 +290,7 @@ func hasJSONFieldsVisited(valueType reflect.Type, visited map[reflect.Type]bool)
 		if field.PkgPath != "" {
 			continue
 		}
-		if field.Tag.Get("json") != "" || field.Tag.Get("body") == "json" {
+		if tag := field.Tag.Get("json"); tag != "" && tag != "-" && !isBodyField(field) {
 			return true
 		}
 	}
@@ -266,7 +301,7 @@ func isBodyField(field reflect.StructField) bool {
 	return field.Tag.Get("body") != "" || field.Name == "Body"
 }
 
-func (ctx *Context) bindBodyField(field reflect.Value, fieldType reflect.StructField) error {
+func (ctx *Context) bindBodyField(field reflect.Value, fieldType reflect.StructField, cache *bodyReadCache) error {
 	if ctx.request == nil || ctx.request.Body == nil {
 		return nil
 	}
@@ -277,11 +312,13 @@ func (ctx *Context) bindBodyField(field reflect.Value, fieldType reflect.StructF
 	if mode == "stream" {
 		return setStreamField(field, ctx.request)
 	}
-	body, err := io.ReadAll(ctx.request.Body)
+	body, err := ctx.readBoundedBody(cache)
 	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "body_too_large", Message: errBodyTooLarge.Error()})
+		}
 		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "body", Message: "failed to read request body"})
 	}
-	ctx.request.Body = io.NopCloser(bytes.NewReader(body))
 	switch mode {
 	case "json":
 		if field.Type() == reflect.TypeOf(core.JSONRaw{}) {

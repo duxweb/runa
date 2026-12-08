@@ -451,6 +451,9 @@ func (store *OroStore[Model]) applyFilters(ctx *crud.Context[Model], query *oro.
 	for _, item := range ctx.Filters() {
 		switch item.Operator {
 		case filter.EqOp, filter.SwitchOp:
+			if item.Value == nil {
+				continue
+			}
 			field := store.fieldName(ctx, item.Target)
 			if field == "" {
 				continue
@@ -467,7 +470,11 @@ func (store *OroStore[Model]) applyFilters(ctx *crud.Context[Model], query *oro.
 			if field == "" {
 				continue
 			}
-			query = query.Where(field, "in_values", anySlice(item.Value))
+			values := anySlice(item.Value)
+			if len(values) == 0 {
+				continue
+			}
+			query = query.Where(field, "in_values", values)
 		case filter.BetweenOp:
 			field := store.fieldName(ctx, item.Target)
 			if field == "" {
@@ -648,7 +655,10 @@ func modelFieldValue(model any, index []int) reflect.Value {
 	if value.Kind() != reflect.Struct {
 		return reflect.Value{}
 	}
-	field := value.FieldByIndex(index)
+	field, err := value.FieldByIndexErr(index)
+	if err != nil {
+		return reflect.Value{}
+	}
 	for field.Kind() == reflect.Pointer {
 		if field.IsNil() {
 			return reflect.Value{}
