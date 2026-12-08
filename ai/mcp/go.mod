@@ -3,7 +3,7 @@ module github.com/duxweb/runa/ai/mcp
 go 1.27.3
 
 require (
-	github.com/duxweb/runa/ai/tool v0.1.4
+	github.com/duxweb/runa/ai/tool v0.1.5
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 )
 

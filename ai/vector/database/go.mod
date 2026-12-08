@@ -3,7 +3,7 @@ module github.com/duxweb/runa/ai/vector/database
 go 1.27.3
 
 require (
-	github.com/duxweb/runa/ai/vector v0.1.4
+	github.com/duxweb/runa/ai/vector v0.1.5
 	github.com/pgvector/pgvector-go v0.2.2
 	modernc.org/sqlite v1.53.0
 )

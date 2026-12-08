@@ -4,8 +4,8 @@ go 1.27.3
 
 require (
 	github.com/cloudwego/eino v0.9.23
-	github.com/duxweb/oro v0.1.3
-	github.com/duxweb/runa/ai/session v0.1.4
+	github.com/duxweb/oro v0.1.4
+	github.com/duxweb/runa/ai/session v0.1.5
 	modernc.org/sqlite v1.53.0
 )
 

@@ -6,7 +6,7 @@ require (
 	github.com/cloudwego/eino v0.9.23
 	github.com/cloudwego/eino-ext/components/embedding/ollama v0.0.0-20261125082806-48998f2f2934
 	github.com/cloudwego/eino-ext/components/model/ollama v0.1.9
-	github.com/duxweb/runa/ai v0.1.4
+	github.com/duxweb/runa/ai v0.1.5
 )
 
 require (

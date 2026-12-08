@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/duxweb/runa/core v0.1.4
+	github.com/duxweb/runa/core v0.1.5
 	github.com/samber/do/v2 v2.0.0
 	github.com/urfave/cli/v3 v3.10.0
 )

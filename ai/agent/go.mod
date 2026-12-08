@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/cloudwego/eino v0.9.23
-	github.com/duxweb/runa/ai/tool v0.1.4
+	github.com/duxweb/runa/ai/tool v0.1.5
 	github.com/eino-contrib/jsonschema v1.0.3
 )
 

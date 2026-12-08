@@ -6,7 +6,7 @@ require (
 	github.com/cloudwego/eino v0.9.23
 	github.com/cloudwego/eino-ext/components/embedding/ark v0.1.2
 	github.com/cloudwego/eino-ext/components/model/ark v0.1.73
-	github.com/duxweb/runa/ai v0.1.4
+	github.com/duxweb/runa/ai v0.1.5
 )
 
 require (

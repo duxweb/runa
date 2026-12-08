@@ -4,6 +4,8 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ## [Unreleased]
 
+## v0.1.5 - 2026-12-08
+
 ### Added
 
 - Added fallback routes and `Context.Negotiate`, with weighted Accept matching, media-range specificity and `Vary: Accept`. Negotiated errors can prefer JSON by default.
@@ -12,6 +14,11 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 - Added `resource.Resource.Permission` to return the full action route name, including the route-group name prefix.
 - Added the optional `ai/tool` module with typed JSON Schema tool definitions, permission filtering, risk metadata, and runtime registration/removal.
 - Added route removal and made CRUD `Actions` unregister generated endpoints that are no longer enabled.
+- Added `Registry.Version()`, buffered `Context.JSON`/`XML` writes, graceful `queue.Unit.Drain(ctx)`, 6-framework router `-benchmem` benchmark suite, and `skills/runa/SKILL.md` (`npx skills add duxweb/runa`).
+
+### Changed
+
+- Upgrade Oro adapters (`database/oro`, `crud/orostore`, `ai/session/orostore`) to Oro v0.1.4 and bump all Runa module references to v0.1.5.
 
 ## v0.1.4 - 2026-10-23
 

@@ -6,7 +6,7 @@ require (
 	github.com/cloudwego/eino v0.9.23
 	github.com/cloudwego/eino-ext/components/embedding/gemini v0.0.0-20261109121412-fa3cb9b7ad6a
 	github.com/cloudwego/eino-ext/components/model/gemini v0.1.37
-	github.com/duxweb/runa/ai v0.1.4
+	github.com/duxweb/runa/ai v0.1.5
 	google.golang.org/genai v1.76.0
 )
 

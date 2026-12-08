@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/cloudwego/eino v0.9.23
 	github.com/cloudwego/eino-ext/components/model/claude v0.1.26
-	github.com/duxweb/runa/ai v0.1.4
+	github.com/duxweb/runa/ai v0.1.5
 )
 
 require (

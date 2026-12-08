@@ -4,6 +4,8 @@
 
 ## [未发布]
 
+## v0.1.5 - 2026-12-08
+
 ### 新增
 
 - 新增兜底路由与 `Context.Negotiate`，支持 Accept 权重、媒体范围优先级及 `Vary: Accept`；协商式错误渲染可配置默认 JSON。
@@ -12,6 +14,11 @@
 - 新增 `resource.Resource.Permission`，返回包含路由组名称前缀的完整动作路由名。
 - 新增可选 `ai/tool` 模块，提供类型化 JSON Schema 工具定义、权限过滤、风险元数据与运行时注册/移除。
 - 新增路由移除能力，并让 CRUD `Actions` 注销不再开放的已生成路由。
+- 新增 `Registry.Version()`、`Context.JSON`/`XML` 缓冲输出、队列优雅排空 `queue.Unit.Drain(ctx)`、6 框架路由 `-benchmem` 基准套件及 `skills/runa/SKILL.md`（支持 `npx skills add duxweb/runa`）。
+
+### 变更
+
+- Oro 适配器（`database/oro`、`crud/orostore`、`ai/session/orostore`）升级至 Oro v0.1.4，全部 Runa 模块版本升级至 v0.1.5。
 
 ## v0.1.4 - 2026-10-23
 

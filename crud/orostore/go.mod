@@ -3,19 +3,19 @@ module github.com/duxweb/runa/crud/orostore
 go 1.27.3
 
 require (
-	github.com/duxweb/oro v0.1.3
-	github.com/duxweb/runa/core v0.1.4
-	github.com/duxweb/runa/crud v0.1.4
-	github.com/duxweb/runa/resource v0.1.4
-	github.com/duxweb/runa/route v0.1.4
+	github.com/duxweb/oro v0.1.4
+	github.com/duxweb/runa/core v0.1.5
+	github.com/duxweb/runa/crud v0.1.5
+	github.com/duxweb/runa/resource v0.1.5
+	github.com/duxweb/runa/route v0.1.5
 	modernc.org/sqlite v1.53.0
 )
 
 require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/duxweb/runa/scope v0.1.4 // indirect
-	github.com/duxweb/runa/storage v0.1.4 // indirect
-	github.com/duxweb/runa/validate v0.1.4 // indirect
+	github.com/duxweb/runa/scope v0.1.5 // indirect
+	github.com/duxweb/runa/storage v0.1.5 // indirect
+	github.com/duxweb/runa/validate v0.1.5 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
