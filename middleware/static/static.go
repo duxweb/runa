@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/duxweb/runa/middleware/internal/cfg"
 	"github.com/duxweb/runa/route"
 )
 
@@ -18,7 +19,8 @@ type Config struct {
 
 // New creates static file middleware.
 func New(configs ...Config) route.Middleware {
-	config := firstConfig(configs...)
+	config := cfg.First(configs...)
+	config.Path = cleanPrefix(config.Path)
 	var server http.Handler
 	if config.Root != nil {
 		server = http.FileServer(config.Root)
@@ -70,24 +72,6 @@ func New(configs ...Config) route.Middleware {
 			return nil
 		}
 	}
-}
-
-func firstConfig(configs ...Config) Config {
-	config := Config{Path: "/"}
-	if len(configs) > 0 {
-		provided := configs[0]
-		if provided.Next != nil {
-			config.Next = provided.Next
-		}
-		if provided.Root != nil {
-			config.Root = provided.Root
-		}
-		if provided.Path != "" {
-			config.Path = cleanPrefix(provided.Path)
-		}
-		config.Index = provided.Index
-	}
-	return config
 }
 
 func cleanPrefix(value string) string {

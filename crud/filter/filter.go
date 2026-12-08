@@ -169,78 +169,14 @@ func (filter Filter) cast(value string) (any, bool) {
 	switch target.Kind() {
 	case reflect.String:
 		return value, true
-	case reflect.Int:
-		parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, strconv.IntSize)
-		if err != nil {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		converted, ok := core.CastValue(value, target)
+		if !ok {
 			return nil, false
 		}
-		return int(parsed), true
-	case reflect.Int8:
-		parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 8)
-		if err != nil {
-			return nil, false
-		}
-		return int8(parsed), true
-	case reflect.Int16:
-		parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 16)
-		if err != nil {
-			return nil, false
-		}
-		return int16(parsed), true
-	case reflect.Int32:
-		parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 32)
-		if err != nil {
-			return nil, false
-		}
-		return int32(parsed), true
-	case reflect.Int64:
-		parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-		if err != nil {
-			return nil, false
-		}
-		return parsed, true
-	case reflect.Uint:
-		parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, strconv.IntSize)
-		if err != nil {
-			return nil, false
-		}
-		return uint(parsed), true
-	case reflect.Uint8:
-		parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, 8)
-		if err != nil {
-			return nil, false
-		}
-		return uint8(parsed), true
-	case reflect.Uint16:
-		parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, 16)
-		if err != nil {
-			return nil, false
-		}
-		return uint16(parsed), true
-	case reflect.Uint32:
-		parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, 32)
-		if err != nil {
-			return nil, false
-		}
-		return uint32(parsed), true
-	case reflect.Uint64:
-		parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
-		if err != nil {
-			return nil, false
-		}
-		return parsed, true
-	case reflect.Float32:
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 32)
-		if err != nil {
-			return nil, false
-		}
-		return float32(parsed), true
-	case reflect.Float64:
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-		if err != nil {
-			return nil, false
-		}
-		return parsed, true
+		return converted.Interface(), true
 	case reflect.Bool:
 		parsed, err := strconv.ParseBool(strings.TrimSpace(value))
 		if err != nil {

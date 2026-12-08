@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/duxweb/runa/core"
+	"github.com/duxweb/runa/middleware/internal/cfg"
 	"github.com/duxweb/runa/route"
 )
 
@@ -21,7 +22,11 @@ type Config struct {
 
 // New creates timeout middleware.
 func New(configs ...Config) route.Middleware {
-	config := firstConfig(configs...)
+	config := cfg.First(configs...)
+	if config.Timeout <= 0 {
+		config.Timeout = 30 * time.Second
+	}
+	config.Message = cfg.Or(config.Message, "request timeout")
 	return func(next route.Handler) route.Handler {
 		return func(ctx *route.Context) error {
 			if config.Next != nil && config.Next(ctx) {
@@ -96,23 +101,6 @@ func New(configs ...Config) route.Middleware {
 			}
 		}
 	}
-}
-
-func firstConfig(configs ...Config) Config {
-	config := Config{Timeout: 30 * time.Second, Message: "request timeout"}
-	if len(configs) > 0 {
-		provided := configs[0]
-		if provided.Next != nil {
-			config.Next = provided.Next
-		}
-		if provided.Timeout > 0 {
-			config.Timeout = provided.Timeout
-		}
-		if provided.Message != "" {
-			config.Message = provided.Message
-		}
-	}
-	return config
 }
 
 func isUpgrade(request *http.Request) bool {

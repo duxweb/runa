@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/duxweb/runa/middleware/internal/cfg"
 	"github.com/duxweb/runa/route"
 )
 
@@ -31,7 +32,10 @@ type compiledConfig struct {
 
 // New creates CORS middleware.
 func New(configs ...Config) route.Middleware {
-	config := firstConfig(configs...)
+	config := cfg.First(configs...)
+	config.AllowOrigins = cfg.OrSlice(config.AllowOrigins, []string{"*"})
+	config.AllowMethods = cfg.OrSlice(config.AllowMethods, []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+	config.AllowHeaders = cfg.OrSlice(config.AllowHeaders, []string{"Authorization", "Content-Type", "X-Requested-With"})
 	compiled := compiledConfig{
 		config:        config,
 		wildcard:      slices.Contains(config.AllowOrigins, "*"),
@@ -62,35 +66,6 @@ func New(configs ...Config) route.Middleware {
 			return next(ctx)
 		}
 	}
-}
-
-func firstConfig(configs ...Config) Config {
-	config := Config{
-		AllowOrigins: []string{"*"},
-		AllowMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders: []string{"Authorization", "Content-Type", "X-Requested-With"},
-	}
-	if len(configs) > 0 {
-		provided := configs[0]
-		if provided.Next != nil {
-			config.Next = provided.Next
-		}
-		if provided.AllowOrigins != nil {
-			config.AllowOrigins = provided.AllowOrigins
-		}
-		if provided.AllowMethods != nil {
-			config.AllowMethods = provided.AllowMethods
-		}
-		if provided.AllowHeaders != nil {
-			config.AllowHeaders = provided.AllowHeaders
-		}
-		if provided.ExposeHeaders != nil {
-			config.ExposeHeaders = provided.ExposeHeaders
-		}
-		config.Credentials = provided.Credentials
-		config.MaxAge = provided.MaxAge
-	}
-	return config
 }
 
 func allowedOrigin(origin string, allowed []string) bool {

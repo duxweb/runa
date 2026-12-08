@@ -675,49 +675,16 @@ func castToType(value any, target reflect.Type) (any, bool) {
 	if value == nil {
 		return nil, false
 	}
-	source := reflect.ValueOf(value)
-	if source.IsValid() && source.Type().AssignableTo(target) {
-		return value, true
-	}
 	switch target.Kind() {
-	case reflect.String:
-		return core.Cast[string](value), true
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		parsed, ok := core.CastOK[int64](value)
+	case reflect.String, reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		converted, ok := core.CastValue(value, target)
 		if !ok {
 			return nil, false
 		}
-		output := reflect.New(target).Elem()
-		if output.OverflowInt(parsed) {
-			return nil, false
-		}
-		output.SetInt(parsed)
-		return output.Interface(), true
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		parsed, ok := core.CastOK[uint64](value)
-		if !ok {
-			return nil, false
-		}
-		output := reflect.New(target).Elem()
-		if output.OverflowUint(parsed) {
-			return nil, false
-		}
-		output.SetUint(parsed)
-		return output.Interface(), true
-	case reflect.Bool:
-		parsed, ok := core.CastOK[bool](value)
-		return parsed, ok
-	case reflect.Float32, reflect.Float64:
-		parsed, ok := core.CastOK[float64](value)
-		if !ok {
-			return nil, false
-		}
-		output := reflect.New(target).Elem()
-		if output.OverflowFloat(parsed) {
-			return nil, false
-		}
-		output.SetFloat(parsed)
-		return output.Interface(), true
+		return converted.Interface(), true
 	default:
 		return value, true
 	}

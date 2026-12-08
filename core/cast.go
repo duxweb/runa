@@ -124,21 +124,29 @@ func CastOK[T any](value any) (T, bool) {
 	}
 
 	var target T
-	targetType := reflect.TypeOf(target)
-	if targetType == nil {
+	converted, ok := CastValue(value, reflect.TypeOf(target))
+	if !ok {
 		return zero, false
 	}
-	converted, ok := convertValue(reflect.ValueOf(value), targetType)
+	return converted.Interface().(T), true
+}
+
+// CastValue converts value to target reflect.Type and reports whether conversion succeeded.
+func CastValue(value any, target reflect.Type) (reflect.Value, bool) {
+	if value == nil || target == nil {
+		return reflect.Value{}, false
+	}
+	converted, ok := convertValue(reflect.ValueOf(value), target)
 	if !ok || !converted.IsValid() {
-		return zero, false
+		return reflect.Value{}, false
 	}
-	if converted.Type().AssignableTo(targetType) {
-		return converted.Interface().(T), true
+	if converted.Type().AssignableTo(target) {
+		return converted, true
 	}
-	if converted.Type().ConvertibleTo(targetType) {
-		return converted.Convert(targetType).Interface().(T), true
+	if converted.Type().ConvertibleTo(target) {
+		return converted.Convert(target), true
 	}
-	return zero, false
+	return reflect.Value{}, false
 }
 
 func convertValue(value reflect.Value, target reflect.Type) (reflect.Value, bool) {

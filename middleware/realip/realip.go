@@ -4,6 +4,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/duxweb/runa/middleware/internal/cfg"
 	"github.com/duxweb/runa/route"
 )
 
@@ -18,7 +19,11 @@ type Config struct {
 
 // New creates real ip middleware.
 func New(configs ...Config) route.Middleware {
-	config := firstConfig(configs...)
+	config := cfg.First(configs...)
+	config.TrustedProxies = cfg.OrSlice(config.TrustedProxies, []string{"127.0.0.1", "::1"})
+	config.Headers = cfg.OrSlice(config.Headers, []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP"})
+	config.SchemeHeaders = cfg.OrSlice(config.SchemeHeaders, []string{"X-Forwarded-Proto"})
+	config.HostHeaders = cfg.OrSlice(config.HostHeaders, []string{"X-Forwarded-Host"})
 	trusted := parseTrusted(config.TrustedProxies)
 	return func(next route.Handler) route.Handler {
 		return func(ctx *route.Context) error {
@@ -39,34 +44,6 @@ func New(configs ...Config) route.Middleware {
 			return next(ctx)
 		}
 	}
-}
-
-func firstConfig(configs ...Config) Config {
-	config := Config{
-		TrustedProxies: []string{"127.0.0.1", "::1"},
-		Headers:        []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP"},
-		SchemeHeaders:  []string{"X-Forwarded-Proto"},
-		HostHeaders:    []string{"X-Forwarded-Host"},
-	}
-	if len(configs) > 0 {
-		provided := configs[0]
-		if provided.Next != nil {
-			config.Next = provided.Next
-		}
-		if provided.TrustedProxies != nil {
-			config.TrustedProxies = provided.TrustedProxies
-		}
-		if provided.Headers != nil {
-			config.Headers = provided.Headers
-		}
-		if provided.SchemeHeaders != nil {
-			config.SchemeHeaders = provided.SchemeHeaders
-		}
-		if provided.HostHeaders != nil {
-			config.HostHeaders = provided.HostHeaders
-		}
-	}
-	return config
 }
 
 func parseTrusted(values []string) []netipMatcher {

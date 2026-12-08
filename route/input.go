@@ -578,45 +578,16 @@ func convertValue(raw string, target reflect.Type) (reflect.Value, bool) {
 	if target.Kind() == reflect.Slice && target.Elem().Kind() == reflect.Uint8 {
 		return reflect.ValueOf([]byte(raw)).Convert(target), true
 	}
-	if target == reflect.TypeOf(time.Duration(0)) {
-		value, ok := core.CastOK[time.Duration](raw)
-		return reflect.ValueOf(value), ok
-	}
-	if target == reflect.TypeOf(time.Time{}) {
-		value, ok := core.CastOK[time.Time](raw)
-		return reflect.ValueOf(value), ok
-	}
 	switch target.Kind() {
-	case reflect.String:
-		return reflect.ValueOf(core.Cast[string](raw)).Convert(target), true
-	case reflect.Bool:
-		value, ok := core.CastOK[bool](raw)
-		return reflect.ValueOf(value).Convert(target), ok
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		value, ok := core.CastOK[int64](raw)
-		if !ok || target.OverflowInt(value) {
-			return reflect.Value{}, false
-		}
-		result := reflect.New(target).Elem()
-		result.SetInt(value)
-		return result, true
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		value, ok := core.CastOK[uint64](raw)
-		if !ok || target.OverflowUint(value) {
-			return reflect.Value{}, false
-		}
-		result := reflect.New(target).Elem()
-		result.SetUint(value)
-		return result, true
-	case reflect.Float32, reflect.Float64:
-		value, ok := core.CastOK[float64](raw)
-		if !ok || target.OverflowFloat(value) {
-			return reflect.Value{}, false
-		}
-		result := reflect.New(target).Elem()
-		result.SetFloat(value)
-		return result, true
+	case reflect.String, reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64:
+		return core.CastValue(raw, target)
 	default:
+		if target == reflect.TypeOf(time.Time{}) {
+			return core.CastValue(raw, target)
+		}
 		return reflect.Value{}, false
 	}
 }

@@ -141,8 +141,8 @@ type JobStat struct {
 	LastSeen time.Time     `json:"last_seen"`
 }
 
-type jobStatAccumulator struct {
-	stat  JobStat
+type statAccumulator[S any] struct {
+	stat  S
 	total time.Duration
 }
 
@@ -202,16 +202,6 @@ type WSSample struct {
 	BytesOut    uint64    `json:"bytes_out"`
 }
 
-type messageStatAccumulator struct {
-	stat  MessageStat
-	total time.Duration
-}
-
-type rpcStatAccumulator struct {
-	stat  RPCStat
-	total time.Duration
-}
-
 // SQLStat aggregates SQL execution metrics.
 type SQLStat struct {
 	Database string        `json:"database"`
@@ -223,16 +213,6 @@ type SQLStat struct {
 	Avg      time.Duration `json:"avg"`
 	Max      time.Duration `json:"max"`
 	LastSeen time.Time     `json:"last_seen"`
-}
-
-type sqlStatAccumulator struct {
-	stat  SQLStat
-	total time.Duration
-}
-
-type routeStatAccumulator struct {
-	stat  RouteStat
-	total time.Duration
 }
 
 type ringBuffer[T any] struct {
@@ -325,96 +305,39 @@ func NewMemoryMonitorStore(limit ...int) *MemoryMonitorStore {
 }
 
 func (store *MemoryMonitorStore) RecordAccess(item AccessLog) {
-	if store == nil {
-		return
-	}
-	if item.Time.IsZero() {
-		item.Time = core.Now()
-	}
-	store.mu.Lock()
-	store.access.push(item)
-	store.mu.Unlock()
+	recordItem(store, &store.access, item, func(v *AccessLog) *time.Time { return &v.Time })
 }
 
 func (store *MemoryMonitorStore) RecordQueue(item QueueSample) {
-	if store == nil {
-		return
-	}
-	if item.Time.IsZero() {
-		item.Time = core.Now()
-	}
-	store.mu.Lock()
-	store.queue.push(item)
-	store.mu.Unlock()
+	recordItem(store, &store.queue, item, func(v *QueueSample) *time.Time { return &v.Time })
 }
 
 func (store *MemoryMonitorStore) RecordJob(item JobLog) {
-	if store == nil {
-		return
-	}
-	if item.Time.IsZero() {
-		item.Time = core.Now()
-	}
-	store.mu.Lock()
-	store.job.push(item)
-	store.mu.Unlock()
+	recordItem(store, &store.job, item, func(v *JobLog) *time.Time { return &v.Time })
 }
 
 func (store *MemoryMonitorStore) RecordMessage(item MessageLog) {
-	if store == nil {
-		return
-	}
-	if item.Time.IsZero() {
-		item.Time = core.Now()
-	}
-	store.mu.Lock()
-	store.message.push(item)
-	store.mu.Unlock()
+	recordItem(store, &store.message, item, func(v *MessageLog) *time.Time { return &v.Time })
 }
 
 func (store *MemoryMonitorStore) RecordRPC(item RPCLog) {
-	if store == nil {
-		return
-	}
-	if item.Time.IsZero() {
-		item.Time = core.Now()
-	}
-	store.mu.Lock()
-	store.rpc.push(item)
-	store.mu.Unlock()
+	recordItem(store, &store.rpc, item, func(v *RPCLog) *time.Time { return &v.Time })
 }
 
 func (store *MemoryMonitorStore) RecordWS(item WSSample) {
-	if store == nil {
-		return
-	}
-	if item.Time.IsZero() {
-		item.Time = core.Now()
-	}
-	store.mu.Lock()
-	store.ws.push(item)
-	store.mu.Unlock()
+	recordItem(store, &store.ws, item, func(v *WSSample) *time.Time { return &v.Time })
 }
 
 func (store *MemoryMonitorStore) RecordSQL(item database.SQLLog) {
-	if store == nil {
-		return
-	}
-	if item.Time.IsZero() {
-		item.Time = core.Now()
-	}
-	store.mu.Lock()
-	store.sql.push(item)
-	store.mu.Unlock()
+	recordItem(store, &store.sql, item, func(v *database.SQLLog) *time.Time { return &v.Time })
 }
 
 func (store *MemoryMonitorStore) AccessLogs(limit int) []AccessLog {
-	items := store.recent(limit, func(item AccessLog) bool { return true })
-	return items
+	return recentRecords(store, &store.access, limit, nil)
 }
 
 func (store *MemoryMonitorStore) ErrorLogs(limit int) []ErrorLog {
-	access := store.recent(limit, func(item AccessLog) bool { return item.Status >= 500 || item.Error != "" })
+	access := recentRecords(store, &store.access, limit, isAccessError)
 	items := make([]ErrorLog, 0, len(access))
 	for _, item := range access {
 		items = append(items, ErrorLog{
@@ -433,72 +356,64 @@ func (store *MemoryMonitorStore) ErrorLogs(limit int) []ErrorLog {
 }
 
 func (store *MemoryMonitorStore) SlowLogs(limit int) []AccessLog {
-	return store.recent(limit, func(item AccessLog) bool { return item.Slow })
+	return recentRecords(store, &store.access, limit, func(item AccessLog) bool { return item.Slow })
 }
 
 func (store *MemoryMonitorStore) RouteStats(limit int) []RouteStat {
 	if store == nil {
 		return nil
 	}
-	if limit <= 0 {
-		limit = 100
-	}
 	store.mu.RLock()
 	items := store.access.snapshot()
 	store.mu.RUnlock()
-	stats := make(map[string]*routeStatAccumulator)
-	for _, item := range items {
-		key := routeStatKey(item)
-		current := stats[key]
-		if current == nil {
-			current = &routeStatAccumulator{stat: RouteStat{
+	return aggregateStats(
+		items,
+		limit,
+		routeStatKey,
+		func(item AccessLog) RouteStat {
+			return RouteStat{
 				Method: item.Method,
 				Route:  routeStatRoute(item),
 				Path:   item.Path,
 				Min:    item.Latency,
 				Max:    item.Latency,
-			}}
-			stats[key] = current
-		}
-		current.stat.Count++
-		if item.Status >= 500 || item.Error != "" {
-			current.stat.Errors++
-		}
-		if item.Latency < current.stat.Min {
-			current.stat.Min = item.Latency
-		}
-		if item.Latency > current.stat.Max {
-			current.stat.Max = item.Latency
-		}
-		current.total += item.Latency
-		if item.Time.After(current.stat.LastSeen) {
-			current.stat.LastSeen = item.Time
-			current.stat.LastState = item.Status
-		}
-	}
-	out := make([]RouteStat, 0, len(stats))
-	for _, item := range stats {
-		if item.stat.Count > 0 {
-			item.stat.Avg = item.total / time.Duration(item.stat.Count)
-		}
-		out = append(out, item.stat)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		if out[i].Errors != out[j].Errors {
-			return out[i].Errors > out[j].Errors
-		}
-		if !out[i].LastSeen.Equal(out[j].LastSeen) {
-			return out[i].LastSeen.After(out[j].LastSeen)
-		}
-		return out[i].Method+" "+out[i].Path < out[j].Method+" "+out[j].Path
-	})
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out
+			}
+		},
+		func(stat *RouteStat, item AccessLog) time.Duration {
+			stat.Count++
+			if isAccessError(item) {
+				stat.Errors++
+			}
+			if item.Latency < stat.Min {
+				stat.Min = item.Latency
+			}
+			if item.Latency > stat.Max {
+				stat.Max = item.Latency
+			}
+			if item.Time.After(stat.LastSeen) {
+				stat.LastSeen = item.Time
+				stat.LastState = item.Status
+			}
+			return item.Latency
+		},
+		func(stat *RouteStat, total time.Duration) {
+			if stat.Count > 0 {
+				stat.Avg = total / time.Duration(stat.Count)
+			}
+		},
+		func(a, b RouteStat) bool {
+			if a.Count != b.Count {
+				return a.Count > b.Count
+			}
+			if a.Errors != b.Errors {
+				return a.Errors > b.Errors
+			}
+			if !a.LastSeen.Equal(b.LastSeen) {
+				return a.LastSeen.After(b.LastSeen)
+			}
+			return a.Method+" "+a.Path < b.Method+" "+b.Path
+		},
+	)
 }
 
 func routeStatKey(item AccessLog) string {
@@ -513,15 +428,17 @@ func routeStatRoute(item AccessLog) string {
 }
 
 func (store *MemoryMonitorStore) TrafficSeries(window time.Duration, points int) []MetricPoint {
-	return store.countSeries(window, points, func(AccessLog) bool { return true })
+	return countBucketSeries(store, &store.access, window, points, accessTime, nil)
 }
 
 func (store *MemoryMonitorStore) ErrorSeries(window time.Duration, points int) []MetricPoint {
-	return store.countSeries(window, points, func(item AccessLog) bool { return item.Status >= 500 || item.Error != "" })
+	return countBucketSeries(store, &store.access, window, points, accessTime, isAccessError)
 }
 
 func (store *MemoryMonitorStore) LatencySeries(window time.Duration, points int) []MetricPoint {
-	return store.avgSeries(window, points, func(item AccessLog) float64 { return float64(item.Latency.Milliseconds()) })
+	return avgBucketSeries(store, &store.access, window, points, accessTime, func(item AccessLog) float64 {
+		return float64(item.Latency.Milliseconds())
+	})
 }
 
 func (store *MemoryMonitorStore) StatusSeries(window time.Duration, points int) []MetricPoint {
@@ -541,223 +458,278 @@ func (store *MemoryMonitorStore) StatusSeries(window time.Duration, points int) 
 			counts["2xx"]++
 		}
 	}
-	return []MetricPoint{{Label: "2xx", Value: float64(counts["2xx"])}, {Label: "3xx", Value: float64(counts["3xx"])}, {Label: "4xx", Value: float64(counts["4xx"])}, {Label: "5xx", Value: float64(counts["5xx"])}}
+	return []MetricPoint{
+		{Label: "2xx", Value: float64(counts["2xx"])},
+		{Label: "3xx", Value: float64(counts["3xx"])},
+		{Label: "4xx", Value: float64(counts["4xx"])},
+		{Label: "5xx", Value: float64(counts["5xx"])},
+	}
 }
 
 func (store *MemoryMonitorStore) QueuePressureSeries(window time.Duration, points int) []MetricPoint {
-	return store.queueAvgSeries(window, points, func(item QueueSample) float64 { return float64(item.Pending + item.Reserved + item.Delayed) })
+	return avgBucketSeries(store, &store.queue, window, points, queueTime, func(item QueueSample) float64 {
+		return float64(item.Pending + item.Reserved + item.Delayed)
+	})
 }
 
 func (store *MemoryMonitorStore) WorkerThroughputSeries(window time.Duration, points int) []MetricPoint {
-	return store.queueDeltaSeries(window, points, func(item QueueSample) float64 { return float64(item.Processed) })
+	return deltaBucketSeries(store, &store.queue, window, points, queueTime, nil, func(item QueueSample) float64 {
+		return float64(item.Processed)
+	})
 }
 
 func (store *MemoryMonitorStore) JobFailureSeries(window time.Duration, points int) []MetricPoint {
-	return store.queueDeltaSeries(window, points, func(item QueueSample) float64 { return float64(item.Failed) })
+	return deltaBucketSeries(store, &store.queue, window, points, queueTime, nil, func(item QueueSample) float64 {
+		return float64(item.Failed)
+	})
 }
 
 func (store *MemoryMonitorStore) JobLogs(limit int) []JobLog {
-	return store.recentJobs(limit, nil)
+	return recentRecords(store, &store.job, limit, nil)
 }
 
 func (store *MemoryMonitorStore) JobStats(limit int) []JobStat {
-	if limit <= 0 {
-		limit = 100
-	}
-	items := store.jobWindowItems(24 * time.Hour)
-	stats := make(map[string]*jobStatAccumulator)
-	for _, item := range items {
-		key := item.Queue + "\x00" + item.Job
-		current := stats[key]
-		if current == nil {
-			current = &jobStatAccumulator{stat: JobStat{Queue: item.Queue, Job: item.Job}}
-			stats[key] = current
-		}
-		current.stat.Count++
-		if item.Error != "" {
-			current.stat.Errors++
-		}
-		if item.Latency > current.stat.Max {
-			current.stat.Max = item.Latency
-		}
-		current.total += item.Latency
-		if item.Time.After(current.stat.LastSeen) {
-			current.stat.LastSeen = item.Time
-		}
-	}
-	out := make([]JobStat, 0, len(stats))
-	for _, item := range stats {
-		if item.stat.Count > 0 {
-			item.stat.Avg = item.total / time.Duration(item.stat.Count)
-		}
-		out = append(out, item.stat)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return out[i].Queue+out[i].Job < out[j].Queue+out[j].Job
-	})
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out
+	items := filterByWindow(store, &store.job, 24*time.Hour, jobTime)
+	return aggregateStats(
+		items,
+		limit,
+		func(item JobLog) string { return item.Queue + "\x00" + item.Job },
+		func(item JobLog) JobStat { return JobStat{Queue: item.Queue, Job: item.Job} },
+		func(stat *JobStat, item JobLog) time.Duration {
+			stat.Count++
+			if item.Error != "" {
+				stat.Errors++
+			}
+			if item.Latency > stat.Max {
+				stat.Max = item.Latency
+			}
+			if item.Time.After(stat.LastSeen) {
+				stat.LastSeen = item.Time
+			}
+			return item.Latency
+		},
+		func(stat *JobStat, total time.Duration) {
+			if stat.Count > 0 {
+				stat.Avg = total / time.Duration(stat.Count)
+			}
+		},
+		func(a, b JobStat) bool {
+			if a.Count != b.Count {
+				return a.Count > b.Count
+			}
+			return a.Queue+a.Job < b.Queue+b.Job
+		},
+	)
 }
 
 func (store *MemoryMonitorStore) JobLatencySeries(window time.Duration, points int) []MetricPoint {
-	items := store.jobWindowItems(window)
-	buckets := timeBuckets(window, points)
-	counts := make([]float64, len(buckets))
-	for _, item := range items {
-		index := bucketIndex(item.Time, window, points)
-		if index >= 0 && index < len(buckets) {
-			buckets[index].Value += float64(item.Latency.Milliseconds())
-			counts[index]++
-		}
-	}
-	for index := range buckets {
-		if counts[index] > 0 {
-			buckets[index].Value = buckets[index].Value / counts[index]
-		}
-	}
-	return buckets
+	return avgBucketSeries(store, &store.job, window, points, jobTime, func(item JobLog) float64 {
+		return float64(item.Latency.Milliseconds())
+	})
 }
 
 func (store *MemoryMonitorStore) MessageLogs(limit int) []MessageLog {
-	return store.recentMessages(limit, nil)
+	return recentRecords(store, &store.message, limit, nil)
 }
 
 func (store *MemoryMonitorStore) MessageStats(limit int) []MessageStat {
-	if limit <= 0 {
-		limit = 100
-	}
-	items := store.messageWindowItems(24 * time.Hour)
-	stats := make(map[string]*messageStatAccumulator)
-	for _, item := range items {
-		key := item.Broker + "\x00" + item.Topic + "\x00" + item.Consumer + "\x00" + item.Action
-		current := stats[key]
-		if current == nil {
-			current = &messageStatAccumulator{stat: MessageStat{Broker: item.Broker, Topic: item.Topic, Consumer: item.Consumer, Action: item.Action}}
-			stats[key] = current
-		}
-		current.stat.Count++
-		if item.Error != "" {
-			current.stat.Errors++
-		}
-		if item.Latency > current.stat.Max {
-			current.stat.Max = item.Latency
-		}
-		current.total += item.Latency
-		if item.Time.After(current.stat.LastSeen) {
-			current.stat.LastSeen = item.Time
-		}
-	}
-	out := make([]MessageStat, 0, len(stats))
-	for _, item := range stats {
-		if item.stat.Count > 0 {
-			item.stat.Avg = item.total / time.Duration(item.stat.Count)
-		}
-		out = append(out, item.stat)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return out[i].Broker+out[i].Topic+out[i].Action < out[j].Broker+out[j].Topic+out[j].Action
-	})
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out
+	items := filterByWindow(store, &store.message, 24*time.Hour, messageTime)
+	return aggregateStats(
+		items,
+		limit,
+		func(item MessageLog) string {
+			return item.Broker + "\x00" + item.Topic + "\x00" + item.Consumer + "\x00" + item.Action
+		},
+		func(item MessageLog) MessageStat {
+			return MessageStat{Broker: item.Broker, Topic: item.Topic, Consumer: item.Consumer, Action: item.Action}
+		},
+		func(stat *MessageStat, item MessageLog) time.Duration {
+			stat.Count++
+			if item.Error != "" {
+				stat.Errors++
+			}
+			if item.Latency > stat.Max {
+				stat.Max = item.Latency
+			}
+			if item.Time.After(stat.LastSeen) {
+				stat.LastSeen = item.Time
+			}
+			return item.Latency
+		},
+		func(stat *MessageStat, total time.Duration) {
+			if stat.Count > 0 {
+				stat.Avg = total / time.Duration(stat.Count)
+			}
+		},
+		func(a, b MessageStat) bool {
+			if a.Count != b.Count {
+				return a.Count > b.Count
+			}
+			return a.Broker+a.Topic+a.Action < b.Broker+b.Topic+b.Action
+		},
+	)
 }
 
 func (store *MemoryMonitorStore) MessagePublishSeries(window time.Duration, points int) []MetricPoint {
-	return store.messageCountSeries(window, points, func(item MessageLog) bool { return item.Action == "publish" })
+	return countBucketSeries(store, &store.message, window, points, messageTime, func(item MessageLog) bool { return item.Action == "publish" })
 }
 
 func (store *MemoryMonitorStore) MessageConsumeSeries(window time.Duration, points int) []MetricPoint {
-	return store.messageCountSeries(window, points, func(item MessageLog) bool { return item.Action == "consume" })
+	return countBucketSeries(store, &store.message, window, points, messageTime, func(item MessageLog) bool { return item.Action == "consume" })
 }
 
 func (store *MemoryMonitorStore) MessageErrorSeries(window time.Duration, points int) []MetricPoint {
-	return store.messageCountSeries(window, points, func(item MessageLog) bool { return item.Error != "" })
+	return countBucketSeries(store, &store.message, window, points, messageTime, func(item MessageLog) bool { return item.Error != "" })
 }
 
 func (store *MemoryMonitorStore) RPCLogs(limit int) []RPCLog {
-	return store.recentRPC(limit, nil)
+	return recentRecords(store, &store.rpc, limit, nil)
 }
 
 func (store *MemoryMonitorStore) RPCStats(limit int) []RPCStat {
-	if limit <= 0 {
-		limit = 100
-	}
-	items := store.rpcWindowItems(24 * time.Hour)
-	stats := make(map[string]*rpcStatAccumulator)
-	for _, item := range items {
-		current := stats[item.Method]
-		if current == nil {
-			current = &rpcStatAccumulator{stat: RPCStat{Method: item.Method}}
-			stats[item.Method] = current
-		}
-		current.stat.Count++
-		if item.Error != "" {
-			current.stat.Errors++
-		}
-		if item.Latency > current.stat.Max {
-			current.stat.Max = item.Latency
-		}
-		current.total += item.Latency
-		if item.Time.After(current.stat.LastSeen) {
-			current.stat.LastSeen = item.Time
-		}
-	}
-	out := make([]RPCStat, 0, len(stats))
-	for _, item := range stats {
-		if item.stat.Count > 0 {
-			item.stat.Avg = item.total / time.Duration(item.stat.Count)
-		}
-		out = append(out, item.stat)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return out[i].Method < out[j].Method
-	})
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out
+	items := filterByWindow(store, &store.rpc, 24*time.Hour, rpcTime)
+	return aggregateStats(
+		items,
+		limit,
+		func(item RPCLog) string { return item.Method },
+		func(item RPCLog) RPCStat { return RPCStat{Method: item.Method} },
+		func(stat *RPCStat, item RPCLog) time.Duration {
+			stat.Count++
+			if item.Error != "" {
+				stat.Errors++
+			}
+			if item.Latency > stat.Max {
+				stat.Max = item.Latency
+			}
+			if item.Time.After(stat.LastSeen) {
+				stat.LastSeen = item.Time
+			}
+			return item.Latency
+		},
+		func(stat *RPCStat, total time.Duration) {
+			if stat.Count > 0 {
+				stat.Avg = total / time.Duration(stat.Count)
+			}
+		},
+		func(a, b RPCStat) bool {
+			if a.Count != b.Count {
+				return a.Count > b.Count
+			}
+			return a.Method < b.Method
+		},
+	)
 }
 
 func (store *MemoryMonitorStore) RPCSeries(window time.Duration, points int) []MetricPoint {
-	return store.rpcCountSeries(window, points, func(RPCLog) bool { return true })
+	return countBucketSeries(store, &store.rpc, window, points, rpcTime, nil)
 }
 
 func (store *MemoryMonitorStore) RPCErrorSeries(window time.Duration, points int) []MetricPoint {
-	return store.rpcCountSeries(window, points, func(item RPCLog) bool { return item.Error != "" })
+	return countBucketSeries(store, &store.rpc, window, points, rpcTime, func(item RPCLog) bool { return item.Error != "" })
 }
 
 func (store *MemoryMonitorStore) RPCLatencySeries(window time.Duration, points int) []MetricPoint {
-	items := store.rpcWindowItems(window)
-	buckets := timeBuckets(window, points)
-	counts := make([]float64, len(buckets))
-	for _, item := range items {
-		index := bucketIndex(item.Time, window, points)
-		if index >= 0 && index < len(buckets) {
-			buckets[index].Value += float64(item.Latency.Milliseconds())
-			counts[index]++
-		}
-	}
-	for index := range buckets {
-		if counts[index] > 0 {
-			buckets[index].Value = buckets[index].Value / counts[index]
-		}
-	}
-	return buckets
+	return avgBucketSeries(store, &store.rpc, window, points, rpcTime, func(item RPCLog) float64 {
+		return float64(item.Latency.Milliseconds())
+	})
 }
 
 func (store *MemoryMonitorStore) WSSamples(limit int) []WSSample {
+	return recentRecords(store, &store.ws, limit, nil)
+}
+
+func (store *MemoryMonitorStore) WSMessageInSeries(window time.Duration, points int) []MetricPoint {
+	return deltaBucketSeries(store, &store.ws, window, points, wsTime, wsHub, func(item WSSample) float64 {
+		return float64(item.MessagesIn)
+	})
+}
+
+func (store *MemoryMonitorStore) WSMessageOutSeries(window time.Duration, points int) []MetricPoint {
+	return deltaBucketSeries(store, &store.ws, window, points, wsTime, wsHub, func(item WSSample) float64 {
+		return float64(item.MessagesOut)
+	})
+}
+
+func (store *MemoryMonitorStore) SQLLogs(limit int) []database.SQLLog {
+	return recentRecords(store, &store.sql, limit, nil)
+}
+
+func (store *MemoryMonitorStore) SQLStats(limit int) []SQLStat {
+	items := filterByWindow(store, &store.sql, 24*time.Hour, sqlTime)
+	return aggregateStats(
+		items,
+		limit,
+		func(item database.SQLLog) string { return item.Database + "\x00" + item.Dialect + "\x00" + item.Table },
+		func(item database.SQLLog) SQLStat {
+			return SQLStat{Database: item.Database, Dialect: item.Dialect, Table: item.Table}
+		},
+		func(stat *SQLStat, item database.SQLLog) time.Duration {
+			stat.Count++
+			if item.Error != "" {
+				stat.Errors++
+			}
+			if item.Slow {
+				stat.Slow++
+			}
+			if item.Latency > stat.Max {
+				stat.Max = item.Latency
+			}
+			if item.Time.After(stat.LastSeen) {
+				stat.LastSeen = item.Time
+			}
+			return item.Latency
+		},
+		func(stat *SQLStat, total time.Duration) {
+			if stat.Count > 0 {
+				stat.Avg = total / time.Duration(stat.Count)
+			}
+		},
+		func(a, b SQLStat) bool {
+			if a.Count != b.Count {
+				return a.Count > b.Count
+			}
+			return a.Database+a.Table < b.Database+b.Table
+		},
+	)
+}
+
+func (store *MemoryMonitorStore) SQLSeries(window time.Duration, points int) []MetricPoint {
+	return countBucketSeries(store, &store.sql, window, points, sqlTime, nil)
+}
+
+func (store *MemoryMonitorStore) SQLErrorSeries(window time.Duration, points int) []MetricPoint {
+	return countBucketSeries(store, &store.sql, window, points, sqlTime, func(item database.SQLLog) bool { return item.Error != "" })
+}
+
+func (store *MemoryMonitorStore) SQLLatencySeries(window time.Duration, points int) []MetricPoint {
+	return avgBucketSeries(store, &store.sql, window, points, sqlTime, func(item database.SQLLog) float64 {
+		return float64(item.Latency.Milliseconds())
+	})
+}
+
+func accessTime(item AccessLog) time.Time        { return item.Time }
+func queueTime(item QueueSample) time.Time       { return item.Time }
+func jobTime(item JobLog) time.Time              { return item.Time }
+func messageTime(item MessageLog) time.Time      { return item.Time }
+func rpcTime(item RPCLog) time.Time              { return item.Time }
+func wsTime(item WSSample) time.Time             { return item.Time }
+func sqlTime(item database.SQLLog) time.Time     { return item.Time }
+func wsHub(item WSSample) string                 { return item.Hub }
+func isAccessError(item AccessLog) bool          { return item.Status >= 500 || item.Error != "" }
+
+func recordItem[T any](store *MemoryMonitorStore, buf *ringBuffer[T], item T, timePtr func(*T) *time.Time) {
+	if store == nil {
+		return
+	}
+	if ts := timePtr(&item); ts.IsZero() {
+		*ts = core.Now()
+	}
+	store.mu.Lock()
+	buf.push(item)
+	store.mu.Unlock()
+}
+
+func recentRecords[T any](store *MemoryMonitorStore, buf *ringBuffer[T], limit int, filter func(T) bool) []T {
 	if store == nil {
 		return nil
 	}
@@ -765,118 +737,68 @@ func (store *MemoryMonitorStore) WSSamples(limit int) []WSSample {
 		limit = 50
 	}
 	store.mu.RLock()
-	out := store.ws.recent(limit, nil)
+	out := buf.recent(limit, filter)
 	store.mu.RUnlock()
 	return out
 }
 
-func (store *MemoryMonitorStore) WSMessageInSeries(window time.Duration, points int) []MetricPoint {
-	return store.wsDeltaSeries(window, points, func(item WSSample) float64 { return float64(item.MessagesIn) })
+func filterByWindow[T any](store *MemoryMonitorStore, buf *ringBuffer[T], window time.Duration, timeOf func(T) time.Time) []T {
+	if store == nil {
+		return nil
+	}
+	if window <= 0 {
+		window = time.Hour
+	}
+	cutoff := core.Now().Add(-window)
+	store.mu.RLock()
+	items := buf.snapshot()
+	store.mu.RUnlock()
+	index := sort.Search(len(items), func(i int) bool { return !timeOf(items[i]).Before(cutoff) })
+	return items[index:]
 }
 
-func (store *MemoryMonitorStore) WSMessageOutSeries(window time.Duration, points int) []MetricPoint {
-	return store.wsDeltaSeries(window, points, func(item WSSample) float64 { return float64(item.MessagesOut) })
-}
-
-func (store *MemoryMonitorStore) SQLLogs(limit int) []database.SQLLog {
-	return store.recentSQL(limit, nil)
-}
-
-func (store *MemoryMonitorStore) SQLStats(limit int) []SQLStat {
+func aggregateStats[T, S any](
+	items []T,
+	limit int,
+	keyFn func(T) string,
+	initFn func(T) S,
+	updateFn func(*S, T) time.Duration,
+	finalizeFn func(*S, time.Duration),
+	lessFn func(a, b S) bool,
+) []S {
 	if limit <= 0 {
 		limit = 100
 	}
-	items := store.sqlWindowItems(24 * time.Hour)
-	stats := make(map[string]*sqlStatAccumulator)
+	stats := make(map[string]*statAccumulator[S])
 	for _, item := range items {
-		key := item.Database + "\x00" + item.Dialect + "\x00" + item.Table
+		key := keyFn(item)
 		current := stats[key]
 		if current == nil {
-			current = &sqlStatAccumulator{stat: SQLStat{Database: item.Database, Dialect: item.Dialect, Table: item.Table}}
+			current = &statAccumulator[S]{stat: initFn(item)}
 			stats[key] = current
 		}
-		current.stat.Count++
-		if item.Error != "" {
-			current.stat.Errors++
-		}
-		if item.Slow {
-			current.stat.Slow++
-		}
-		if item.Latency > current.stat.Max {
-			current.stat.Max = item.Latency
-		}
-		current.total += item.Latency
-		if item.Time.After(current.stat.LastSeen) {
-			current.stat.LastSeen = item.Time
-		}
+		current.total += updateFn(&current.stat, item)
 	}
-	out := make([]SQLStat, 0, len(stats))
-	for _, item := range stats {
-		if item.stat.Count > 0 {
-			item.stat.Avg = item.total / time.Duration(item.stat.Count)
-		}
-		out = append(out, item.stat)
+	out := make([]S, 0, len(stats))
+	for _, entry := range stats {
+		finalizeFn(&entry.stat, entry.total)
+		out = append(out, entry.stat)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return out[i].Database+out[i].Table < out[j].Database+out[j].Table
-	})
+	sort.Slice(out, func(i, j int) bool { return lessFn(out[i], out[j]) })
 	if len(out) > limit {
 		out = out[:limit]
 	}
 	return out
 }
 
-func (store *MemoryMonitorStore) SQLSeries(window time.Duration, points int) []MetricPoint {
-	return store.sqlCountSeries(window, points, func(database.SQLLog) bool { return true })
-}
-
-func (store *MemoryMonitorStore) SQLErrorSeries(window time.Duration, points int) []MetricPoint {
-	return store.sqlCountSeries(window, points, func(item database.SQLLog) bool { return item.Error != "" })
-}
-
-func (store *MemoryMonitorStore) SQLLatencySeries(window time.Duration, points int) []MetricPoint {
-	items := store.sqlWindowItems(window)
-	buckets := timeBuckets(window, points)
-	counts := make([]float64, len(buckets))
-	for _, item := range items {
-		index := bucketIndex(item.Time, window, points)
-		if index >= 0 && index < len(buckets) {
-			buckets[index].Value += float64(item.Latency.Milliseconds())
-			counts[index]++
-		}
-	}
-	for index := range buckets {
-		if counts[index] > 0 {
-			buckets[index].Value = buckets[index].Value / counts[index]
-		}
-	}
-	return buckets
-}
-
-func (store *MemoryMonitorStore) recent(limit int, filter func(AccessLog) bool) []AccessLog {
-	if store == nil {
-		return nil
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	store.mu.RLock()
-	out := store.access.recent(limit, filter)
-	store.mu.RUnlock()
-	return out
-}
-
-func (store *MemoryMonitorStore) countSeries(window time.Duration, points int, filter func(AccessLog) bool) []MetricPoint {
-	items := store.windowItems(window)
+func countBucketSeries[T any](store *MemoryMonitorStore, buf *ringBuffer[T], window time.Duration, points int, timeOf func(T) time.Time, filter func(T) bool) []MetricPoint {
+	items := filterByWindow(store, buf, window, timeOf)
 	buckets := timeBuckets(window, points)
 	for _, item := range items {
 		if filter != nil && !filter(item) {
 			continue
 		}
-		index := bucketIndex(item.Time, window, points)
+		index := bucketIndex(timeOf(item), window, points)
 		if index >= 0 && index < len(buckets) {
 			buckets[index].Value++
 		}
@@ -884,12 +806,12 @@ func (store *MemoryMonitorStore) countSeries(window time.Duration, points int, f
 	return buckets
 }
 
-func (store *MemoryMonitorStore) avgSeries(window time.Duration, points int, value func(AccessLog) float64) []MetricPoint {
-	items := store.windowItems(window)
+func avgBucketSeries[T any](store *MemoryMonitorStore, buf *ringBuffer[T], window time.Duration, points int, timeOf func(T) time.Time, value func(T) float64) []MetricPoint {
+	items := filterByWindow(store, buf, window, timeOf)
 	buckets := timeBuckets(window, points)
 	counts := make([]float64, len(buckets))
 	for _, item := range items {
-		index := bucketIndex(item.Time, window, points)
+		index := bucketIndex(timeOf(item), window, points)
 		if index >= 0 && index < len(buckets) {
 			buckets[index].Value += value(item)
 			counts[index]++
@@ -897,259 +819,36 @@ func (store *MemoryMonitorStore) avgSeries(window time.Duration, points int, val
 	}
 	for index := range buckets {
 		if counts[index] > 0 {
-			buckets[index].Value = buckets[index].Value / counts[index]
+			buckets[index].Value /= counts[index]
 		}
 	}
 	return buckets
 }
 
-func (store *MemoryMonitorStore) windowItems(window time.Duration) []AccessLog {
-	if store == nil {
-		return nil
-	}
-	if window <= 0 {
-		window = time.Hour
-	}
-	cutoff := core.Now().Add(-window)
-	store.mu.RLock()
-	items := store.access.snapshot()
-	store.mu.RUnlock()
-	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
-	return items[index:]
-}
-
-func (store *MemoryMonitorStore) queueWindowItems(window time.Duration) []QueueSample {
-	if store == nil {
-		return nil
-	}
-	if window <= 0 {
-		window = time.Hour
-	}
-	cutoff := core.Now().Add(-window)
-	store.mu.RLock()
-	items := store.queue.snapshot()
-	store.mu.RUnlock()
-	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
-	return items[index:]
-}
-
-func (store *MemoryMonitorStore) queueAvgSeries(window time.Duration, points int, value func(QueueSample) float64) []MetricPoint {
-	items := store.queueWindowItems(window)
-	buckets := timeBuckets(window, points)
-	counts := make([]float64, len(buckets))
-	for _, item := range items {
-		index := bucketIndex(item.Time, window, points)
-		if index >= 0 && index < len(buckets) {
-			buckets[index].Value += value(item)
-			counts[index]++
-		}
-	}
-	for index := range buckets {
-		if counts[index] > 0 {
-			buckets[index].Value = buckets[index].Value / counts[index]
-		}
-	}
-	return buckets
-}
-
-func (store *MemoryMonitorStore) queueDeltaSeries(window time.Duration, points int, value func(QueueSample) float64) []MetricPoint {
-	items := store.queueWindowItems(window)
+func deltaBucketSeries[T any](store *MemoryMonitorStore, buf *ringBuffer[T], window time.Duration, points int, timeOf func(T) time.Time, groupKey func(T) string, value func(T) float64) []MetricPoint {
+	items := filterByWindow(store, buf, window, timeOf)
 	buckets := timeBuckets(window, points)
 	if len(items) < 2 {
 		return buckets
 	}
-	for index := 1; index < len(items); index++ {
-		delta := value(items[index]) - value(items[index-1])
-		if delta < 0 {
-			delta = 0
+	if groupKey == nil {
+		for index := 1; index < len(items); index++ {
+			delta := value(items[index]) - value(items[index-1])
+			if delta < 0 {
+				delta = 0
+			}
+			bucket := bucketIndex(timeOf(items[index]), window, points)
+			if bucket >= 0 && bucket < len(buckets) {
+				buckets[bucket].Value += delta
+			}
 		}
-		bucket := bucketIndex(items[index].Time, window, points)
-		if bucket >= 0 && bucket < len(buckets) {
-			buckets[bucket].Value += delta
-		}
+		return buckets
 	}
-	return buckets
-}
-
-func (store *MemoryMonitorStore) recentJobs(limit int, filter func(JobLog) bool) []JobLog {
-	if store == nil {
-		return nil
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	store.mu.RLock()
-	out := store.job.recent(limit, filter)
-	store.mu.RUnlock()
-	return out
-}
-
-func (store *MemoryMonitorStore) jobWindowItems(window time.Duration) []JobLog {
-	if store == nil {
-		return nil
-	}
-	if window <= 0 {
-		window = time.Hour
-	}
-	cutoff := core.Now().Add(-window)
-	store.mu.RLock()
-	items := store.job.snapshot()
-	store.mu.RUnlock()
-	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
-	return items[index:]
-}
-
-func (store *MemoryMonitorStore) recentMessages(limit int, filter func(MessageLog) bool) []MessageLog {
-	if store == nil {
-		return nil
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	store.mu.RLock()
-	out := store.message.recent(limit, filter)
-	store.mu.RUnlock()
-	return out
-}
-
-func (store *MemoryMonitorStore) recentRPC(limit int, filter func(RPCLog) bool) []RPCLog {
-	if store == nil {
-		return nil
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	store.mu.RLock()
-	out := store.rpc.recent(limit, filter)
-	store.mu.RUnlock()
-	return out
-}
-
-func (store *MemoryMonitorStore) recentSQL(limit int, filter func(database.SQLLog) bool) []database.SQLLog {
-	if store == nil {
-		return nil
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	store.mu.RLock()
-	out := store.sql.recent(limit, filter)
-	store.mu.RUnlock()
-	return out
-}
-
-func (store *MemoryMonitorStore) messageWindowItems(window time.Duration) []MessageLog {
-	if store == nil {
-		return nil
-	}
-	if window <= 0 {
-		window = time.Hour
-	}
-	cutoff := core.Now().Add(-window)
-	store.mu.RLock()
-	items := store.message.snapshot()
-	store.mu.RUnlock()
-	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
-	return items[index:]
-}
-
-func (store *MemoryMonitorStore) rpcWindowItems(window time.Duration) []RPCLog {
-	if store == nil {
-		return nil
-	}
-	if window <= 0 {
-		window = time.Hour
-	}
-	cutoff := core.Now().Add(-window)
-	store.mu.RLock()
-	items := store.rpc.snapshot()
-	store.mu.RUnlock()
-	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
-	return items[index:]
-}
-
-func (store *MemoryMonitorStore) wsWindowItems(window time.Duration) []WSSample {
-	if store == nil {
-		return nil
-	}
-	if window <= 0 {
-		window = time.Hour
-	}
-	cutoff := core.Now().Add(-window)
-	store.mu.RLock()
-	items := store.ws.snapshot()
-	store.mu.RUnlock()
-	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
-	return items[index:]
-}
-
-func (store *MemoryMonitorStore) sqlWindowItems(window time.Duration) []database.SQLLog {
-	if store == nil {
-		return nil
-	}
-	if window <= 0 {
-		window = time.Hour
-	}
-	cutoff := core.Now().Add(-window)
-	store.mu.RLock()
-	items := store.sql.snapshot()
-	store.mu.RUnlock()
-	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
-	return items[index:]
-}
-
-func (store *MemoryMonitorStore) messageCountSeries(window time.Duration, points int, filter func(MessageLog) bool) []MetricPoint {
-	items := store.messageWindowItems(window)
-	buckets := timeBuckets(window, points)
+	lastByKey := map[string]T{}
 	for _, item := range items {
-		if filter != nil && !filter(item) {
-			continue
-		}
-		index := bucketIndex(item.Time, window, points)
-		if index >= 0 && index < len(buckets) {
-			buckets[index].Value++
-		}
-	}
-	return buckets
-}
-
-func (store *MemoryMonitorStore) rpcCountSeries(window time.Duration, points int, filter func(RPCLog) bool) []MetricPoint {
-	items := store.rpcWindowItems(window)
-	buckets := timeBuckets(window, points)
-	for _, item := range items {
-		if filter != nil && !filter(item) {
-			continue
-		}
-		index := bucketIndex(item.Time, window, points)
-		if index >= 0 && index < len(buckets) {
-			buckets[index].Value++
-		}
-	}
-	return buckets
-}
-
-func (store *MemoryMonitorStore) sqlCountSeries(window time.Duration, points int, filter func(database.SQLLog) bool) []MetricPoint {
-	items := store.sqlWindowItems(window)
-	buckets := timeBuckets(window, points)
-	for _, item := range items {
-		if filter != nil && !filter(item) {
-			continue
-		}
-		index := bucketIndex(item.Time, window, points)
-		if index >= 0 && index < len(buckets) {
-			buckets[index].Value++
-		}
-	}
-	return buckets
-}
-
-func (store *MemoryMonitorStore) wsDeltaSeries(window time.Duration, points int, value func(WSSample) float64) []MetricPoint {
-	items := store.wsWindowItems(window)
-	buckets := timeBuckets(window, points)
-	lastByHub := map[string]WSSample{}
-	for _, item := range items {
-		last, ok := lastByHub[item.Hub]
-		lastByHub[item.Hub] = item
+		key := groupKey(item)
+		last, ok := lastByKey[key]
+		lastByKey[key] = item
 		if !ok {
 			continue
 		}
@@ -1157,9 +856,9 @@ func (store *MemoryMonitorStore) wsDeltaSeries(window time.Duration, points int,
 		if delta < 0 {
 			delta = 0
 		}
-		index := bucketIndex(item.Time, window, points)
-		if index >= 0 && index < len(buckets) {
-			buckets[index].Value += delta
+		bucket := bucketIndex(timeOf(item), window, points)
+		if bucket >= 0 && bucket < len(buckets) {
+			buckets[bucket].Value += delta
 		}
 	}
 	return buckets
