@@ -41,6 +41,88 @@ func CastOK[T any](value any) (T, bool) {
 		return typed, true
 	}
 
+	switch any(zero).(type) {
+	case string:
+		switch v := value.(type) {
+		case []byte:
+			return any(string(v)).(T), true
+		case JSONRaw:
+			return any(v.String()).(T), true
+		case int:
+			return any(strconv.Itoa(v)).(T), true
+		case int64:
+			return any(strconv.FormatInt(v, 10)).(T), true
+		case uint:
+			return any(strconv.FormatUint(uint64(v), 10)).(T), true
+		case uint64:
+			return any(strconv.FormatUint(v, 10)).(T), true
+		case float64:
+			return any(strconv.FormatFloat(v, 'f', -1, 64)).(T), true
+		case bool:
+			return any(strconv.FormatBool(v)).(T), true
+		}
+	case bool:
+		if s, ok := value.(string); ok {
+			if v, parsed := parseBoolString(s); parsed {
+				return any(v).(T), true
+			}
+			return zero, false
+		}
+		if v, ok := toBool(value); ok {
+			return any(v).(T), true
+		}
+	case int:
+		if s, ok := value.(string); ok {
+			if v, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+				return any(v).(T), true
+			}
+			return zero, false
+		}
+		if v, ok := toInt(value); ok {
+			return any(v).(T), true
+		}
+	case int64:
+		if s, ok := value.(string); ok {
+			if v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+				return any(v).(T), true
+			}
+			return zero, false
+		}
+		if v, ok := toInt64(value); ok {
+			return any(v).(T), true
+		}
+	case uint:
+		if s, ok := value.(string); ok {
+			if v, err := strconv.ParseUint(strings.TrimSpace(s), 10, strconv.IntSize); err == nil {
+				return any(uint(v)).(T), true
+			}
+			return zero, false
+		}
+		if v, ok := toUintRange(value, 0, uint64(^uint(0))); ok {
+			return any(uint(v)).(T), true
+		}
+	case uint64:
+		if s, ok := value.(string); ok {
+			if v, err := strconv.ParseUint(strings.TrimSpace(s), 10, 64); err == nil {
+				return any(v).(T), true
+			}
+			return zero, false
+		}
+		if v, ok := toUint64(value); ok {
+			return any(v).(T), true
+		}
+	case float64:
+		if s, ok := value.(string); ok {
+			if v, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+				return any(v).(T), true
+			}
+			return zero, false
+		}
+		if v, ok := toFloat64(value); ok {
+			return any(v).(T), true
+		}
+	}
+
 	var target T
 	targetType := reflect.TypeOf(target)
 	if targetType == nil {
@@ -599,19 +681,23 @@ func toUint64(value any) (uint64, bool) {
 	}
 }
 
+func parseBoolString(v string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "t", "true", "yes", "y", "on":
+		return true, true
+	case "0", "f", "false", "no", "n", "off":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 func toBool(value any) (bool, bool) {
 	switch v := value.(type) {
 	case bool:
 		return v, true
 	case string:
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "1", "t", "true", "yes", "y", "on":
-			return true, true
-		case "0", "f", "false", "no", "n", "off":
-			return false, true
-		default:
-			return false, false
-		}
+		return parseBoolString(v)
 	case int, int8, int16, int32, int64:
 		parsed, ok := toInt64(v)
 		return parsed != 0, ok

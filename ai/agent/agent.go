@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/cloudwego/eino/adk"
@@ -194,22 +195,31 @@ type registeredTool struct {
 	approval   ApprovalMode
 	audit      func(context.Context, AuditRecord) error
 	can        func(string) bool
+
+	infoOnce   sync.Once
+	cachedInfo *schema.ToolInfo
+	infoErr    error
 }
 
 func (registered *registeredTool) Info(context.Context) (*schema.ToolInfo, error) {
-	encoded, err := json.Marshal(registered.definition.InputSchema)
-	if err != nil {
-		return nil, err
-	}
-	var inputSchema einoschema.Schema
-	if err := json.Unmarshal(encoded, &inputSchema); err != nil {
-		return nil, err
-	}
-	return &schema.ToolInfo{
-		Name:        registered.definition.Name,
-		Desc:        registered.definition.Description,
-		ParamsOneOf: schema.NewParamsOneOfByJSONSchema(&inputSchema),
-	}, nil
+	registered.infoOnce.Do(func() {
+		encoded, err := json.Marshal(registered.definition.InputSchema)
+		if err != nil {
+			registered.infoErr = err
+			return
+		}
+		var inputSchema einoschema.Schema
+		if err := json.Unmarshal(encoded, &inputSchema); err != nil {
+			registered.infoErr = err
+			return
+		}
+		registered.cachedInfo = &schema.ToolInfo{
+			Name:        registered.definition.Name,
+			Desc:        registered.definition.Description,
+			ParamsOneOf: schema.NewParamsOneOfByJSONSchema(&inputSchema),
+		}
+	})
+	return registered.cachedInfo, registered.infoErr
 }
 
 func (registered *registeredTool) InvokableRun(ctx context.Context, arguments string, _ ...einoTool.Option) (string, error) {

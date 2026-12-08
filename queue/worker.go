@@ -260,29 +260,20 @@ func (unit *Unit) execute(ctx context.Context, worker workerEntry, message *JobM
 			err = fmt.Errorf("queue job panic: %v", recovered)
 		}
 	}()
-	entry, err := unit.registry.job(message.Name)
+	call, err := unit.registry.compiledExecHandler(worker, message.Name)
 	if err != nil {
 		return err
 	}
 	jobCtx := ctx
-	cancel := func() {}
+	var cancel context.CancelFunc
 	if message.Timeout > 0 {
 		jobCtx, cancel = context.WithTimeout(ctx, message.Timeout)
+		defer cancel()
 	}
-	defer cancel()
 
-	stopRenew := func() {}
 	if worker.options.Lease > 0 {
-		stopRenew = renewLease(jobCtx, driver, message.Queue, message.ID, worker.options.Lease)
-	}
-	defer stopRenew()
-	call := entry.call
-	for i := len(worker.options.Middlewares) - 1; i >= 0; i-- {
-		call = worker.options.Middlewares[i](call)
-	}
-	middlewares := unit.registry.middlewareSnapshot()
-	for i := len(middlewares) - 1; i >= 0; i-- {
-		call = middlewares[i](call)
+		stopRenew := renewLease(jobCtx, driver, message.Queue, message.ID, worker.options.Lease)
+		defer stopRenew()
 	}
 	return call(jobCtx, message)
 }

@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
+	"github.com/duxweb/runa/core"
 	"github.com/duxweb/runa/host"
 	"github.com/duxweb/runa/route"
 	"github.com/duxweb/runa/scope"
@@ -25,6 +25,7 @@ type Hub struct {
 	channels    map[string]map[string]*Client
 	handlers    map[string]Handler
 	middlewares []Middleware
+	chain       atomic.Pointer[Handler]
 	mu          sync.RWMutex
 	closed      atomic.Bool
 	ids         atomic.Uint64
@@ -50,6 +51,7 @@ func New(name string, config Config) *Hub {
 		channels: make(map[string]map[string]*Client),
 		handlers: make(map[string]Handler),
 	}
+	hub.rebuildChainLocked()
 	hub.On(EventPing, func(ctx *Context) error { return ctx.Reply(map[string]string{"event": EventPong}) })
 	return hub
 }
@@ -154,8 +156,34 @@ func (hub *Hub) Use(middlewares ...Middleware) *Hub {
 			hub.middlewares = append(hub.middlewares, middleware)
 		}
 	}
+	hub.rebuildChainLocked()
 	hub.mu.Unlock()
 	return hub
+}
+
+func (hub *Hub) rebuildChainLocked() {
+	call := Handler(hub.dispatchEvent)
+	for i := len(hub.middlewares) - 1; i >= 0; i-- {
+		call = hub.middlewares[i](call)
+	}
+	hub.chain.Store(&call)
+}
+
+func (hub *Hub) dispatchEvent(ctx *Context) error {
+	switch ctx.message.Event {
+	case EventSubscribe:
+		return ctx.Subscribe(ctx.message.Channel)
+	case EventUnsubscribe:
+		return ctx.Unsubscribe(ctx.message.Channel)
+	default:
+		hub.mu.RLock()
+		handler := hub.handlers[ctx.message.Event]
+		hub.mu.RUnlock()
+		if handler == nil {
+			return fmt.Errorf("websocket handler %s is not registered", ctx.message.Event)
+		}
+		return handler(ctx)
+	}
 }
 
 // Serve upgrades HTTP request to websocket and serves messages.
@@ -189,20 +217,23 @@ func (hub *Hub) Serve(ctx *route.Context) error {
 func (hub *Hub) readLoop(client *Client) {
 	defer client.close(websocket.StatusNormalClosure, "")
 	for {
-		var message Message
 		ctx := context.Background()
-		cancel := func() {}
+		var cancel context.CancelFunc
 		if readTimeout := hub.getConfig().ReadTimeout; readTimeout > 0 {
 			ctx, cancel = context.WithTimeout(ctx, readTimeout)
 		}
-		err := wsjson.Read(ctx, client.conn, &message)
-		cancel()
+		_, raw, err := client.conn.Read(ctx)
+		if cancel != nil {
+			cancel()
+		}
 		if err != nil {
 			return
 		}
-		if body, err := json.Marshal(message); err == nil {
-			hub.bytesIn.Add(uint64(len(body)))
+		var message Message
+		if err := json.Unmarshal(raw, &message); err != nil {
+			return
 		}
+		hub.bytesIn.Add(uint64(len(raw)))
 		hub.in.Add(1)
 		client.touch()
 		hub.handleMessage(client, message)
@@ -213,7 +244,7 @@ func (hub *Hub) handleMessage(client *Client, message Message) {
 	messageScope := scope.New(context.Background(), scope.WS)
 	defer messageScope.Close()
 	ctx := &Context{hub: hub, client: client, message: message, scope: messageScope}
-	call := hub.eventHandler(message.Event)
+	call := *hub.chain.Load()
 	err := call(ctx)
 	if message.ID == "" {
 		return
@@ -223,30 +254,6 @@ func (hub *Hub) handleMessage(client *Client, message Message) {
 		return
 	}
 	_ = client.write(Response{ID: message.ID, Event: message.Event, OK: true})
-}
-
-func (hub *Hub) eventHandler(event string) Handler {
-	hub.mu.RLock()
-	handler := hub.handlers[event]
-	middlewares := append([]Middleware(nil), hub.middlewares...)
-	hub.mu.RUnlock()
-	call := Handler(func(ctx *Context) error {
-		switch event {
-		case EventSubscribe:
-			return ctx.Subscribe(ctx.message.Channel)
-		case EventUnsubscribe:
-			return ctx.Unsubscribe(ctx.message.Channel)
-		default:
-			if handler == nil {
-				return fmt.Errorf("websocket handler %s is not registered", event)
-			}
-			return handler(ctx)
-		}
-	})
-	for i := len(middlewares) - 1; i >= 0; i-- {
-		call = middlewares[i](call)
-	}
-	return call
 }
 
 func (hub *Hub) register(client *Client) {
@@ -294,6 +301,7 @@ func (hub *Hub) subscribe(ctx *Context, client *Client, channel string) error {
 	hub.channels[channel][client.id] = client
 	client.mu.Lock()
 	client.channels[channel] = struct{}{}
+	client.lastPresence = core.Now()
 	client.mu.Unlock()
 	presence := hub.config.Presence
 	hub.mu.Unlock()
@@ -310,6 +318,7 @@ func (hub *Hub) unsubscribe(client *Client, channel string) error {
 	}
 	client.mu.Lock()
 	delete(client.channels, channel)
+	client.lastPresence = core.Now()
 	client.mu.Unlock()
 	presence := hub.config.Presence
 	hub.mu.Unlock()
@@ -345,9 +354,16 @@ func (hub *Hub) publishLocal(channel string, packet Packet) error {
 		clients = append(clients, client)
 	}
 	hub.mu.RUnlock()
+	if len(clients) == 0 {
+		return nil
+	}
+	payload, err := json.Marshal(packet)
+	if err != nil {
+		return err
+	}
 	var joined error
 	for _, client := range clients {
-		if err := client.write(packet); err != nil {
+		if err := client.writeRaw(payload); err != nil {
 			joined = errors.Join(joined, err)
 		}
 	}
@@ -375,9 +391,16 @@ func (hub *Hub) broadcastLocal(packet Packet) error {
 		clients = append(clients, client)
 	}
 	hub.mu.RUnlock()
+	if len(clients) == 0 {
+		return nil
+	}
+	payload, err := json.Marshal(packet)
+	if err != nil {
+		return err
+	}
 	var joined error
 	for _, client := range clients {
-		if err := client.write(packet); err != nil {
+		if err := client.writeRaw(payload); err != nil {
 			joined = errors.Join(joined, err)
 		}
 	}
@@ -403,9 +426,23 @@ func (hub *Hub) SendContext(ctx context.Context, clientID string, event string, 
 
 // SendMany sends an event to many clients.
 func (hub *Hub) SendMany(clientIDs []string, event string, data any) error {
+	if len(clientIDs) == 0 {
+		return nil
+	}
+	payload, err := json.Marshal(Packet{Event: event, Data: data})
+	if err != nil {
+		return err
+	}
 	var joined error
 	for _, id := range clientIDs {
-		if err := hub.Send(id, event, data); err != nil {
+		hub.mu.RLock()
+		client := hub.clients[id]
+		hub.mu.RUnlock()
+		if client == nil {
+			joined = errors.Join(joined, fmt.Errorf("client %s not found", id))
+			continue
+		}
+		if err := client.writeRaw(payload); err != nil {
 			joined = errors.Join(joined, err)
 		}
 	}
@@ -537,11 +574,9 @@ func (hub *Hub) nextID() string {
 	return fmt.Sprintf("%s-%d", hub.name, hub.ids.Add(1))
 }
 
-func (hub *Hub) statsOut(value any) {
+func (hub *Hub) statsOutBytes(n int) {
 	hub.out.Add(1)
-	if body, err := json.Marshal(value); err == nil {
-		hub.bytesOut.Add(uint64(len(body)))
-	}
+	hub.bytesOut.Add(uint64(n))
 }
 
 func sortedChannels(channels map[string]struct{}) []string {

@@ -235,17 +235,75 @@ type routeStatAccumulator struct {
 	total time.Duration
 }
 
+type ringBuffer[T any] struct {
+	items []T
+	cap   int
+	head  int
+	count int
+}
+
+func newRingBuffer[T any](capacity int) ringBuffer[T] {
+	if capacity <= 0 {
+		capacity = defaultMonitorLimit
+	}
+	return ringBuffer[T]{cap: capacity}
+}
+
+func (r *ringBuffer[T]) push(item T) {
+	if r.cap <= 0 {
+		r.cap = defaultMonitorLimit
+	}
+	if len(r.items) < r.cap {
+		r.items = append(r.items, item)
+		r.count = len(r.items)
+		return
+	}
+	r.items[r.head] = item
+	r.head = (r.head + 1) % r.cap
+	r.count = r.cap
+}
+
+func (r *ringBuffer[T]) snapshot() []T {
+	if r.count == 0 {
+		return nil
+	}
+	out := make([]T, r.count)
+	if r.head == 0 {
+		copy(out, r.items[:r.count])
+		return out
+	}
+	first := copy(out, r.items[r.head:])
+	copy(out[first:], r.items[:r.head])
+	return out
+}
+
+func (r *ringBuffer[T]) recent(limit int, filter func(T) bool) []T {
+	if r.count == 0 || limit <= 0 {
+		return []T{}
+	}
+	out := make([]T, 0, min(limit, r.count))
+	n := len(r.items)
+	for i := 0; i < r.count && len(out) < limit; i++ {
+		idx := (r.head + r.count - 1 - i) % n
+		item := r.items[idx]
+		if filter == nil || filter(item) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // MemoryMonitorStore stores recent monitor data in memory.
 type MemoryMonitorStore struct {
 	mu      sync.RWMutex
 	limit   int
-	access  []AccessLog
-	queue   []QueueSample
-	job     []JobLog
-	message []MessageLog
-	rpc     []RPCLog
-	ws      []WSSample
-	sql     []database.SQLLog
+	access  ringBuffer[AccessLog]
+	queue   ringBuffer[QueueSample]
+	job     ringBuffer[JobLog]
+	message ringBuffer[MessageLog]
+	rpc     ringBuffer[RPCLog]
+	ws      ringBuffer[WSSample]
+	sql     ringBuffer[database.SQLLog]
 }
 
 // NewMemoryMonitorStore creates an in-memory monitor store.
@@ -254,7 +312,16 @@ func NewMemoryMonitorStore(limit ...int) *MemoryMonitorStore {
 	if len(limit) > 0 && limit[0] > 0 {
 		value = limit[0]
 	}
-	return &MemoryMonitorStore{limit: value}
+	return &MemoryMonitorStore{
+		limit:   value,
+		access:  newRingBuffer[AccessLog](value),
+		queue:   newRingBuffer[QueueSample](value),
+		job:     newRingBuffer[JobLog](value),
+		message: newRingBuffer[MessageLog](value),
+		rpc:     newRingBuffer[RPCLog](value),
+		ws:      newRingBuffer[WSSample](value),
+		sql:     newRingBuffer[database.SQLLog](value),
+	}
 }
 
 func (store *MemoryMonitorStore) RecordAccess(item AccessLog) {
@@ -265,11 +332,7 @@ func (store *MemoryMonitorStore) RecordAccess(item AccessLog) {
 		item.Time = core.Now()
 	}
 	store.mu.Lock()
-	store.access = append(store.access, item)
-	if extra := len(store.access) - store.limit; extra > 0 {
-		copy(store.access, store.access[extra:])
-		store.access = store.access[:store.limit]
-	}
+	store.access.push(item)
 	store.mu.Unlock()
 }
 
@@ -281,11 +344,7 @@ func (store *MemoryMonitorStore) RecordQueue(item QueueSample) {
 		item.Time = core.Now()
 	}
 	store.mu.Lock()
-	store.queue = append(store.queue, item)
-	if extra := len(store.queue) - store.limit; extra > 0 {
-		copy(store.queue, store.queue[extra:])
-		store.queue = store.queue[:store.limit]
-	}
+	store.queue.push(item)
 	store.mu.Unlock()
 }
 
@@ -297,8 +356,7 @@ func (store *MemoryMonitorStore) RecordJob(item JobLog) {
 		item.Time = core.Now()
 	}
 	store.mu.Lock()
-	store.job = append(store.job, item)
-	store.trimJobLocked()
+	store.job.push(item)
 	store.mu.Unlock()
 }
 
@@ -310,8 +368,7 @@ func (store *MemoryMonitorStore) RecordMessage(item MessageLog) {
 		item.Time = core.Now()
 	}
 	store.mu.Lock()
-	store.message = append(store.message, item)
-	store.trimMessageLocked()
+	store.message.push(item)
 	store.mu.Unlock()
 }
 
@@ -323,8 +380,7 @@ func (store *MemoryMonitorStore) RecordRPC(item RPCLog) {
 		item.Time = core.Now()
 	}
 	store.mu.Lock()
-	store.rpc = append(store.rpc, item)
-	store.trimRPCLocked()
+	store.rpc.push(item)
 	store.mu.Unlock()
 }
 
@@ -336,8 +392,7 @@ func (store *MemoryMonitorStore) RecordWS(item WSSample) {
 		item.Time = core.Now()
 	}
 	store.mu.Lock()
-	store.ws = append(store.ws, item)
-	store.trimWSLocked()
+	store.ws.push(item)
 	store.mu.Unlock()
 }
 
@@ -349,8 +404,7 @@ func (store *MemoryMonitorStore) RecordSQL(item database.SQLLog) {
 		item.Time = core.Now()
 	}
 	store.mu.Lock()
-	store.sql = append(store.sql, item)
-	store.trimSQLLocked()
+	store.sql.push(item)
 	store.mu.Unlock()
 }
 
@@ -390,7 +444,7 @@ func (store *MemoryMonitorStore) RouteStats(limit int) []RouteStat {
 		limit = 100
 	}
 	store.mu.RLock()
-	items := append([]AccessLog(nil), store.access...)
+	items := store.access.snapshot()
 	store.mu.RUnlock()
 	stats := make(map[string]*routeStatAccumulator)
 	for _, item := range items {
@@ -472,7 +526,7 @@ func (store *MemoryMonitorStore) LatencySeries(window time.Duration, points int)
 
 func (store *MemoryMonitorStore) StatusSeries(window time.Duration, points int) []MetricPoint {
 	store.mu.RLock()
-	items := append([]AccessLog(nil), store.access...)
+	items := store.access.snapshot()
 	store.mu.RUnlock()
 	counts := map[string]int{"2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0}
 	for _, item := range items {
@@ -711,12 +765,8 @@ func (store *MemoryMonitorStore) WSSamples(limit int) []WSSample {
 		limit = 50
 	}
 	store.mu.RLock()
-	items := append([]WSSample(nil), store.ws...)
+	out := store.ws.recent(limit, nil)
 	store.mu.RUnlock()
-	out := make([]WSSample, 0, min(limit, len(items)))
-	for i := len(items) - 1; i >= 0 && len(out) < limit; i-- {
-		out = append(out, items[i])
-	}
 	return out
 }
 
@@ -806,41 +856,6 @@ func (store *MemoryMonitorStore) SQLLatencySeries(window time.Duration, points i
 	return buckets
 }
 
-func (store *MemoryMonitorStore) trimJobLocked() {
-	if extra := len(store.job) - store.limit; extra > 0 {
-		copy(store.job, store.job[extra:])
-		store.job = store.job[:store.limit]
-	}
-}
-
-func (store *MemoryMonitorStore) trimMessageLocked() {
-	if extra := len(store.message) - store.limit; extra > 0 {
-		copy(store.message, store.message[extra:])
-		store.message = store.message[:store.limit]
-	}
-}
-
-func (store *MemoryMonitorStore) trimRPCLocked() {
-	if extra := len(store.rpc) - store.limit; extra > 0 {
-		copy(store.rpc, store.rpc[extra:])
-		store.rpc = store.rpc[:store.limit]
-	}
-}
-
-func (store *MemoryMonitorStore) trimWSLocked() {
-	if extra := len(store.ws) - store.limit; extra > 0 {
-		copy(store.ws, store.ws[extra:])
-		store.ws = store.ws[:store.limit]
-	}
-}
-
-func (store *MemoryMonitorStore) trimSQLLocked() {
-	if extra := len(store.sql) - store.limit; extra > 0 {
-		copy(store.sql, store.sql[extra:])
-		store.sql = store.sql[:store.limit]
-	}
-}
-
 func (store *MemoryMonitorStore) recent(limit int, filter func(AccessLog) bool) []AccessLog {
 	if store == nil {
 		return nil
@@ -849,14 +864,8 @@ func (store *MemoryMonitorStore) recent(limit int, filter func(AccessLog) bool) 
 		limit = 50
 	}
 	store.mu.RLock()
-	items := append([]AccessLog(nil), store.access...)
+	out := store.access.recent(limit, filter)
 	store.mu.RUnlock()
-	out := make([]AccessLog, 0, min(limit, len(items)))
-	for i := len(items) - 1; i >= 0 && len(out) < limit; i-- {
-		if filter == nil || filter(items[i]) {
-			out = append(out, items[i])
-		}
-	}
 	return out
 }
 
@@ -903,7 +912,7 @@ func (store *MemoryMonitorStore) windowItems(window time.Duration) []AccessLog {
 	}
 	cutoff := core.Now().Add(-window)
 	store.mu.RLock()
-	items := append([]AccessLog(nil), store.access...)
+	items := store.access.snapshot()
 	store.mu.RUnlock()
 	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
 	return items[index:]
@@ -918,7 +927,7 @@ func (store *MemoryMonitorStore) queueWindowItems(window time.Duration) []QueueS
 	}
 	cutoff := core.Now().Add(-window)
 	store.mu.RLock()
-	items := append([]QueueSample(nil), store.queue...)
+	items := store.queue.snapshot()
 	store.mu.RUnlock()
 	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
 	return items[index:]
@@ -970,14 +979,8 @@ func (store *MemoryMonitorStore) recentJobs(limit int, filter func(JobLog) bool)
 		limit = 50
 	}
 	store.mu.RLock()
-	items := append([]JobLog(nil), store.job...)
+	out := store.job.recent(limit, filter)
 	store.mu.RUnlock()
-	out := make([]JobLog, 0, min(limit, len(items)))
-	for i := len(items) - 1; i >= 0 && len(out) < limit; i-- {
-		if filter == nil || filter(items[i]) {
-			out = append(out, items[i])
-		}
-	}
 	return out
 }
 
@@ -990,7 +993,7 @@ func (store *MemoryMonitorStore) jobWindowItems(window time.Duration) []JobLog {
 	}
 	cutoff := core.Now().Add(-window)
 	store.mu.RLock()
-	items := append([]JobLog(nil), store.job...)
+	items := store.job.snapshot()
 	store.mu.RUnlock()
 	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
 	return items[index:]
@@ -1004,14 +1007,8 @@ func (store *MemoryMonitorStore) recentMessages(limit int, filter func(MessageLo
 		limit = 50
 	}
 	store.mu.RLock()
-	items := append([]MessageLog(nil), store.message...)
+	out := store.message.recent(limit, filter)
 	store.mu.RUnlock()
-	out := make([]MessageLog, 0, min(limit, len(items)))
-	for i := len(items) - 1; i >= 0 && len(out) < limit; i-- {
-		if filter == nil || filter(items[i]) {
-			out = append(out, items[i])
-		}
-	}
 	return out
 }
 
@@ -1023,14 +1020,8 @@ func (store *MemoryMonitorStore) recentRPC(limit int, filter func(RPCLog) bool) 
 		limit = 50
 	}
 	store.mu.RLock()
-	items := append([]RPCLog(nil), store.rpc...)
+	out := store.rpc.recent(limit, filter)
 	store.mu.RUnlock()
-	out := make([]RPCLog, 0, min(limit, len(items)))
-	for i := len(items) - 1; i >= 0 && len(out) < limit; i-- {
-		if filter == nil || filter(items[i]) {
-			out = append(out, items[i])
-		}
-	}
 	return out
 }
 
@@ -1042,14 +1033,8 @@ func (store *MemoryMonitorStore) recentSQL(limit int, filter func(database.SQLLo
 		limit = 50
 	}
 	store.mu.RLock()
-	items := append([]database.SQLLog(nil), store.sql...)
+	out := store.sql.recent(limit, filter)
 	store.mu.RUnlock()
-	out := make([]database.SQLLog, 0, min(limit, len(items)))
-	for i := len(items) - 1; i >= 0 && len(out) < limit; i-- {
-		if filter == nil || filter(items[i]) {
-			out = append(out, items[i])
-		}
-	}
 	return out
 }
 
@@ -1062,7 +1047,7 @@ func (store *MemoryMonitorStore) messageWindowItems(window time.Duration) []Mess
 	}
 	cutoff := core.Now().Add(-window)
 	store.mu.RLock()
-	items := append([]MessageLog(nil), store.message...)
+	items := store.message.snapshot()
 	store.mu.RUnlock()
 	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
 	return items[index:]
@@ -1077,7 +1062,7 @@ func (store *MemoryMonitorStore) rpcWindowItems(window time.Duration) []RPCLog {
 	}
 	cutoff := core.Now().Add(-window)
 	store.mu.RLock()
-	items := append([]RPCLog(nil), store.rpc...)
+	items := store.rpc.snapshot()
 	store.mu.RUnlock()
 	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
 	return items[index:]
@@ -1092,7 +1077,7 @@ func (store *MemoryMonitorStore) wsWindowItems(window time.Duration) []WSSample 
 	}
 	cutoff := core.Now().Add(-window)
 	store.mu.RLock()
-	items := append([]WSSample(nil), store.ws...)
+	items := store.ws.snapshot()
 	store.mu.RUnlock()
 	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
 	return items[index:]
@@ -1107,7 +1092,7 @@ func (store *MemoryMonitorStore) sqlWindowItems(window time.Duration) []database
 	}
 	cutoff := core.Now().Add(-window)
 	store.mu.RLock()
-	items := append([]database.SQLLog(nil), store.sql...)
+	items := store.sql.snapshot()
 	store.mu.RUnlock()
 	index := sort.Search(len(items), func(i int) bool { return !items[i].Time.Before(cutoff) })
 	return items[index:]

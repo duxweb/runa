@@ -49,6 +49,9 @@ func (fn TranslatorFunc) Translate(ctx *Context, currentLang string, message str
 // SetLang sets the current request language.
 func (ctx *Context) SetLang(value string) *Context {
 	ctx.lang = strings.TrimSpace(value)
+	if ctx.lang != "" && ctx.scope != nil {
+		ctx.scope.Set("language", ctx.lang)
+	}
 	return ctx
 }
 
@@ -57,9 +60,24 @@ func (ctx *Context) Lang() string {
 	if ctx.lang != "" {
 		return ctx.lang
 	}
+	if ctx.scope != nil {
+		if language, ok := ctx.scope.Get("language").(string); ok && language != "" {
+			ctx.lang = language
+			return ctx.lang
+		}
+	}
 	if value := resolveLang(ctx.request, ctx.langSources); value != "" {
 		ctx.lang = value
+		if ctx.scope != nil {
+			ctx.scope.Set("language", value)
+		}
 		return ctx.lang
+	}
+	if ctx.defaultLang != "" {
+		ctx.lang = ctx.defaultLang
+		if ctx.scope != nil {
+			ctx.scope.Set("language", ctx.defaultLang)
+		}
 	}
 	return ctx.defaultLang
 }

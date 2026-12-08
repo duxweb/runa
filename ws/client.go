@@ -2,30 +2,31 @@ package ws
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/duxweb/runa/core"
 	"github.com/duxweb/runa/errs"
 )
 
 // Client is one active websocket connection.
 type Client struct {
-	hub       *Hub
-	conn      *websocket.Conn
-	id        string
-	identity  Identity
-	connected time.Time
-	lastSeen  time.Time
-	ip        string
-	userAgent string
-	send      chan any
-	done      chan struct{}
-	channels  map[string]struct{}
-	mu        sync.RWMutex
-	once      sync.Once
+	hub          *Hub
+	conn         *websocket.Conn
+	id           string
+	identity     Identity
+	connected    time.Time
+	lastSeen     time.Time
+	lastPresence time.Time
+	ip           string
+	userAgent    string
+	send         chan []byte
+	done         chan struct{}
+	channels     map[string]struct{}
+	mu           sync.RWMutex
+	once         sync.Once
 }
 
 func newClient(hub *Hub, conn *websocket.Conn, identity Identity, ip string, userAgent string) *Client {
@@ -34,17 +35,18 @@ func newClient(hub *Hub, conn *websocket.Conn, identity Identity, ip string, use
 	}
 	now := core.Now()
 	return &Client{
-		hub:       hub,
-		conn:      conn,
-		id:        identity.ID,
-		identity:  identity,
-		connected: now,
-		lastSeen:  now,
-		ip:        ip,
-		userAgent: userAgent,
-		send:      make(chan any, hub.getConfig().SendBuffer),
-		done:      make(chan struct{}),
-		channels:  make(map[string]struct{}),
+		hub:          hub,
+		conn:         conn,
+		id:           identity.ID,
+		identity:     identity,
+		connected:    now,
+		lastSeen:     now,
+		lastPresence: now,
+		ip:           ip,
+		userAgent:    userAgent,
+		send:         make(chan []byte, hub.getConfig().SendBuffer),
+		done:         make(chan struct{}),
+		channels:     make(map[string]struct{}),
 	}
 }
 
@@ -75,14 +77,22 @@ func (client *Client) Close(reason CloseReason) error {
 }
 
 func (client *Client) write(value any) error {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return client.writeRaw(payload)
+}
+
+func (client *Client) writeRaw(payload []byte) error {
 	select {
 	case <-client.done:
 		return errs.New("websocket client is closed")
 	default:
 	}
 	select {
-	case client.send <- value:
-		client.hub.statsOut(value)
+	case client.send <- payload:
+		client.hub.statsOutBytes(len(payload))
 		return nil
 	case <-client.done:
 		return errs.New("websocket client is closed")
@@ -104,9 +114,9 @@ func (client *Client) writeLoop() {
 	}
 	for {
 		select {
-		case value := <-client.send:
+		case payload := <-client.send:
 			ctx, cancel := context.WithTimeout(context.Background(), client.hub.getConfig().WriteTimeout)
-			err := wsjson.Write(ctx, client.conn, value)
+			err := client.conn.Write(ctx, websocket.MessageText, payload)
 			cancel()
 			if err != nil {
 				return
@@ -142,11 +152,24 @@ func (client *Client) close(status websocket.StatusCode, reason string) error {
 }
 
 func (client *Client) touch() {
+	now := core.Now()
+	cfg := client.hub.getConfig()
+	interval := cfg.PingInterval / 3
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
 	client.mu.Lock()
-	client.lastSeen = core.Now()
-	info := client.infoLocked()
+	client.lastSeen = now
+	needSync := now.Sub(client.lastPresence) >= interval
+	var info ClientInfo
+	if needSync {
+		client.lastPresence = now
+		info = client.infoLocked()
+	}
 	client.mu.Unlock()
-	_ = client.hub.getConfig().Presence.Set(context.Background(), info)
+	if needSync {
+		_ = cfg.Presence.Set(context.Background(), info)
+	}
 }
 
 func (client *Client) info() ClientInfo {

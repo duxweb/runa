@@ -1,14 +1,15 @@
 package uistream
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/cloudwego/eino/adk"
@@ -18,6 +19,64 @@ import (
 const ProtocolHeader = "x-vercel-ai-ui-message-stream"
 
 var messageSequence atomic.Uint64
+
+var sseBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 256))
+	},
+}
+
+type sseStart struct {
+	Type            string         `json:"type"`
+	MessageID       string         `json:"messageId"`
+	MessageMetadata map[string]any `json:"messageMetadata,omitempty"`
+}
+
+type ssePartLifecycle struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
+type sseDelta struct {
+	Type  string `json:"type"`
+	ID    string `json:"id"`
+	Delta string `json:"delta"`
+}
+
+type sseError struct {
+	Type      string `json:"type"`
+	ErrorText string `json:"errorText"`
+}
+
+type sseFinish struct {
+	Type         string `json:"type"`
+	FinishReason string `json:"finishReason"`
+}
+
+type sseToolInputStart struct {
+	Type       string `json:"type"`
+	ToolCallID string `json:"toolCallId"`
+	ToolName   string `json:"toolName"`
+}
+
+type sseToolInputAvailable struct {
+	Type       string `json:"type"`
+	ToolCallID string `json:"toolCallId"`
+	ToolName   string `json:"toolName"`
+	Input      any    `json:"input"`
+}
+
+type sseToolOutputAvailable struct {
+	Type       string `json:"type"`
+	ToolCallID string `json:"toolCallId"`
+	ToolName   string `json:"toolName"`
+	Output     any    `json:"output"`
+}
+
+type sseMetadata struct {
+	Type            string         `json:"type"`
+	MessageMetadata map[string]any `json:"messageMetadata"`
+}
 
 type Message struct {
 	ID       string           `json:"id"`
@@ -48,22 +107,41 @@ func WriteResponse(w http.ResponseWriter, ctx context.Context, events *adk.Async
 	w.Header().Set(ProtocolHeader, "v1")
 	controller := http.NewResponseController(w)
 	firstTokenSeen := false
-	write := func(part map[string]any) error {
+	write := func(part any) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !firstTokenSeen && options.OnFirstToken != nil {
-			if kind, _ := part["type"].(string); kind == "text-delta" || kind == "reasoning-delta" {
-				firstTokenSeen = true
-				options.OnFirstToken()
+			switch typed := part.(type) {
+			case sseDelta:
+				if typed.Type == "text-delta" || typed.Type == "reasoning-delta" {
+					firstTokenSeen = true
+					options.OnFirstToken()
+				}
+			case map[string]any:
+				if kind, _ := typed["type"].(string); kind == "text-delta" || kind == "reasoning-delta" {
+					firstTokenSeen = true
+					options.OnFirstToken()
+				}
 			}
 		}
-		encoded, err := json.Marshal(part)
-		if err != nil {
-			return err
+		buf := sseBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		buf.WriteString("data: ")
+		encErr := json.NewEncoder(buf).Encode(part)
+		if encErr != nil {
+			if buf.Cap() <= 64<<10 {
+				sseBufPool.Put(buf)
+			}
+			return encErr
 		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", encoded); err != nil {
-			return err
+		buf.WriteByte('\n')
+		_, writeErr := w.Write(buf.Bytes())
+		if buf.Cap() <= 64<<10 {
+			sseBufPool.Put(buf)
+		}
+		if writeErr != nil {
+			return writeErr
 		}
 		if err := controller.Flush(); err != nil {
 			if ctx.Err() != nil {
@@ -75,11 +153,7 @@ func WriteResponse(w http.ResponseWriter, ctx context.Context, events *adk.Async
 		}
 		return nil
 	}
-	start := map[string]any{"type": "start", "messageId": options.MessageID}
-	if options.Metadata != nil {
-		start["messageMetadata"] = options.Metadata
-	}
-	if err := write(start); err != nil {
+	if err := write(sseStart{Type: "start", MessageID: options.MessageID, MessageMetadata: options.Metadata}); err != nil {
 		return err
 	}
 	textID := options.MessageID + ":text"
@@ -90,8 +164,8 @@ func WriteResponse(w http.ResponseWriter, ctx context.Context, events *adk.Async
 			return
 		}
 		_ = closeParts(write, textID, reasoningID, textOpen, reasoningOpen)
-		_ = write(map[string]any{"type": "error", "errorText": resultErr.Error()})
-		_ = write(map[string]any{"type": "finish", "finishReason": "error"})
+		_ = write(sseError{Type: "error", ErrorText: resultErr.Error()})
+		_ = write(sseFinish{Type: "finish", FinishReason: "error"})
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 		_ = controller.Flush()
 	}()
@@ -195,7 +269,7 @@ eventLoop:
 	if err := closeParts(write, textID, reasoningID, textOpen, reasoningOpen); err != nil {
 		return err
 	}
-	if err := write(map[string]any{"type": "finish", "finishReason": finishReason}); err != nil {
+	if err := write(sseFinish{Type: "finish", FinishReason: finishReason}); err != nil {
 		return err
 	}
 	_, err := io.WriteString(w, "data: [DONE]\n\n")
@@ -296,7 +370,7 @@ func Messages(history []*schema.Message) []Message {
 	return result
 }
 
-func writeMessageStream(ctx context.Context, write func(map[string]any) error, stream *schema.StreamReader[*schema.Message], role schema.RoleType, toolName, textID, reasoningID string, textOpen, reasoningOpen bool) (bool, bool, *schema.Message, error) {
+func writeMessageStream(ctx context.Context, write func(any) error, stream *schema.StreamReader[*schema.Message], role schema.RoleType, toolName, textID, reasoningID string, textOpen, reasoningOpen bool) (bool, bool, *schema.Message, error) {
 	if stream == nil {
 		return textOpen, reasoningOpen, nil, nil
 	}
@@ -347,23 +421,23 @@ chunkLoop:
 		}
 		if role != schema.Tool && message.Role != schema.Tool && message.Content != "" {
 			if !textOpen {
-				if err := write(map[string]any{"type": "text-start", "id": textID}); err != nil {
+				if err := write(ssePartLifecycle{Type: "text-start", ID: textID}); err != nil {
 					return textOpen, reasoningOpen, nil, err
 				}
 				textOpen = true
 			}
-			if err := write(map[string]any{"type": "text-delta", "id": textID, "delta": message.Content}); err != nil {
+			if err := write(sseDelta{Type: "text-delta", ID: textID, Delta: message.Content}); err != nil {
 				return textOpen, reasoningOpen, nil, err
 			}
 		}
 		if role != schema.Tool && message.Role != schema.Tool && message.ReasoningContent != "" {
 			if !reasoningOpen {
-				if err := write(map[string]any{"type": "reasoning-start", "id": reasoningID}); err != nil {
+				if err := write(ssePartLifecycle{Type: "reasoning-start", ID: reasoningID}); err != nil {
 					return textOpen, reasoningOpen, nil, err
 				}
 				reasoningOpen = true
 			}
-			if err := write(map[string]any{"type": "reasoning-delta", "id": reasoningID, "delta": message.ReasoningContent}); err != nil {
+			if err := write(sseDelta{Type: "reasoning-delta", ID: reasoningID, Delta: message.ReasoningContent}); err != nil {
 				return textOpen, reasoningOpen, nil, err
 			}
 		}
@@ -385,7 +459,7 @@ chunkLoop:
 			if combined.ToolName == "" {
 				combined.ToolName = toolName
 			}
-			if err := write(map[string]any{"type": "tool-output-available", "toolCallId": combined.ToolCallID, "toolName": combined.ToolName, "output": decodeJSON(combined.Content)}); err != nil {
+			if err := write(sseToolOutputAvailable{Type: "tool-output-available", ToolCallID: combined.ToolCallID, ToolName: combined.ToolName, Output: decodeJSON(combined.Content)}); err != nil {
 				return textOpen, reasoningOpen, nil, err
 			}
 		} else if err := writeToolCalls(write, combined.ToolCalls); err != nil {
@@ -398,32 +472,32 @@ chunkLoop:
 	return textOpen, reasoningOpen, combined, nil
 }
 
-func writeMessage(write func(map[string]any) error, message *schema.Message, role schema.RoleType, toolName, textID, reasoningID string, textOpen, reasoningOpen bool) (bool, bool, error) {
+func writeMessage(write func(any) error, message *schema.Message, role schema.RoleType, toolName, textID, reasoningID string, textOpen, reasoningOpen bool) (bool, bool, error) {
 	if role == schema.Tool || message.Role == schema.Tool {
-		if err := write(map[string]any{"type": "tool-output-available", "toolCallId": message.ToolCallID, "output": decodeJSON(message.Content), "toolName": toolName}); err != nil {
+		if err := write(sseToolOutputAvailable{Type: "tool-output-available", ToolCallID: message.ToolCallID, ToolName: toolName, Output: decodeJSON(message.Content)}); err != nil {
 			return textOpen, reasoningOpen, err
 		}
 		return textOpen, reasoningOpen, writeExtraParts(write, message)
 	}
 	if message.Content != "" {
 		if !textOpen {
-			if err := write(map[string]any{"type": "text-start", "id": textID}); err != nil {
+			if err := write(ssePartLifecycle{Type: "text-start", ID: textID}); err != nil {
 				return textOpen, reasoningOpen, err
 			}
 			textOpen = true
 		}
-		if err := write(map[string]any{"type": "text-delta", "id": textID, "delta": message.Content}); err != nil {
+		if err := write(sseDelta{Type: "text-delta", ID: textID, Delta: message.Content}); err != nil {
 			return textOpen, reasoningOpen, err
 		}
 	}
 	if message.ReasoningContent != "" {
 		if !reasoningOpen {
-			if err := write(map[string]any{"type": "reasoning-start", "id": reasoningID}); err != nil {
+			if err := write(ssePartLifecycle{Type: "reasoning-start", ID: reasoningID}); err != nil {
 				return textOpen, reasoningOpen, err
 			}
 			reasoningOpen = true
 		}
-		if err := write(map[string]any{"type": "reasoning-delta", "id": reasoningID, "delta": message.ReasoningContent}); err != nil {
+		if err := write(sseDelta{Type: "reasoning-delta", ID: reasoningID, Delta: message.ReasoningContent}); err != nil {
 			return textOpen, reasoningOpen, err
 		}
 	}
@@ -438,7 +512,7 @@ func writeMessage(write func(map[string]any) error, message *schema.Message, rol
 	return textOpen, reasoningOpen, nil
 }
 
-func writeExtraParts(write func(map[string]any) error, native *schema.Message) error {
+func writeExtraParts(write func(any) error, native *schema.Message) error {
 	message := Message{ID: "extra"}
 	if id, ok := native.Extra["id"].(string); ok {
 		message.ID = id
@@ -480,35 +554,35 @@ func writeExtraParts(write func(map[string]any) error, native *schema.Message) e
 		}
 	}
 	if message.Metadata != nil {
-		return write(map[string]any{"type": "message-metadata", "messageMetadata": message.Metadata})
+		return write(sseMetadata{Type: "message-metadata", MessageMetadata: message.Metadata})
 	}
 	return nil
 }
 
-func writeToolCalls(write func(map[string]any) error, calls []schema.ToolCall) error {
+func writeToolCalls(write func(any) error, calls []schema.ToolCall) error {
 	for _, call := range calls {
 		var input any
 		if err := json.Unmarshal([]byte(call.Function.Arguments), &input); err != nil {
 			input = call.Function.Arguments
 		}
-		if err := write(map[string]any{"type": "tool-input-start", "toolCallId": call.ID, "toolName": call.Function.Name}); err != nil {
+		if err := write(sseToolInputStart{Type: "tool-input-start", ToolCallID: call.ID, ToolName: call.Function.Name}); err != nil {
 			return err
 		}
-		if err := write(map[string]any{"type": "tool-input-available", "toolCallId": call.ID, "toolName": call.Function.Name, "input": input}); err != nil {
+		if err := write(sseToolInputAvailable{Type: "tool-input-available", ToolCallID: call.ID, ToolName: call.Function.Name, Input: input}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func closeParts(write func(map[string]any) error, textID, reasoningID string, textOpen, reasoningOpen bool) error {
+func closeParts(write func(any) error, textID, reasoningID string, textOpen, reasoningOpen bool) error {
 	if textOpen {
-		if err := write(map[string]any{"type": "text-end", "id": textID}); err != nil {
+		if err := write(ssePartLifecycle{Type: "text-end", ID: textID}); err != nil {
 			return err
 		}
 	}
 	if reasoningOpen {
-		if err := write(map[string]any{"type": "reasoning-end", "id": reasoningID}); err != nil {
+		if err := write(ssePartLifecycle{Type: "reasoning-end", ID: reasoningID}); err != nil {
 			return err
 		}
 	}

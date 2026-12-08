@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -206,9 +207,9 @@ func TestPublishLocalContinuesAfterClientWriteError(t *testing.T) {
 	}
 	select {
 	case value := <-open.send:
-		packet, ok := value.(Packet)
-		if !ok || packet.Event != "notice" {
-			t.Fatalf("value = %#v", value)
+		var packet Packet
+		if err := json.Unmarshal(value, &packet); err != nil || packet.Event != "notice" {
+			t.Fatalf("value = %q, err = %v", string(value), err)
 		}
 	default:
 		t.Fatal("open client did not receive packet")
@@ -296,9 +297,9 @@ func TestHubPublishesAcrossMessageBrokerNodes(t *testing.T) {
 	}
 	select {
 	case value := <-client.send:
-		packet, ok := value.(Packet)
-		if !ok || packet.Channel != "room" || packet.Event != "notice" || packet.Origin != "node-a" {
-			t.Fatalf("value = %#v", value)
+		var packet Packet
+		if err := json.Unmarshal(value, &packet); err != nil || packet.Channel != "room" || packet.Event != "notice" || packet.Origin != "node-a" {
+			t.Fatalf("value = %q, err = %v", string(value), err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("remote client did not receive packet")

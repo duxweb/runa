@@ -76,3 +76,60 @@ func BenchmarkRouteDispatch(b *testing.B) {
 		handler.ServeHTTP(w, req)
 	}
 }
+
+func BenchmarkRoute404(b *testing.B) {
+	registry := New()
+	registry.Get("/users/{id}", func(c *Context) error { return c.Text("ok") })
+	registry.Post("/users", func(c *Context) error { return c.Text("ok") })
+	handler := registry.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/missing/path", nil)
+	w := &benchResponseWriter{header: make(http.Header)}
+	handler.ServeHTTP(w, req)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		clear(w.header)
+		handler.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkRouteInputBind(b *testing.B) {
+	type searchInput struct {
+		ID    int    `path:"id"`
+		Page  int    `query:"page" default:"1"`
+		Limit int    `query:"limit" default:"20"`
+		Sort  string `query:"sort" default:"desc"`
+		Tag   string `query:"tag"`
+	}
+	registry := New()
+	registry.Get("/items/{id}", func(c *Context) error {
+		in, err := c.Input[searchInput]()
+		if err != nil {
+			return err
+		}
+		_ = in
+		return nil
+	})
+	handler := registry.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/items/42?page=2&limit=50&tag=go", nil)
+	w := &benchResponseWriter{header: make(http.Header)}
+	handler.ServeHTTP(w, req)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		clear(w.header)
+		handler.ServeHTTP(w, req)
+	}
+}
+
+func BenchmarkRoute4xxError(b *testing.B) {
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	ctx := NewContext(&benchResponseWriter{}, req, nil, nil)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = ctx.Error(http.StatusBadRequest, "bad input")
+	}
+}

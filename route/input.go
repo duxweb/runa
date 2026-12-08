@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/duxweb/runa/core"
@@ -69,94 +70,185 @@ func (ctx *Context) Validate(input any) error {
 	return builder.Run()
 }
 
-func (ctx *Context) bindStruct(value reflect.Value) error {
-	var cache bodyReadCache
-	if err := ctx.bindJSONBody(value, &cache); err != nil {
-		return err
-	}
-	return ctx.bindFields(value, &cache)
+type fieldBindKind uint8
+
+const (
+	bindKindValue fieldBindKind = iota
+	bindKindBody
+	bindKindFile
+)
+
+type bindSource struct {
+	source string
+	name   string
 }
 
-func (ctx *Context) bindFields(value reflect.Value, cache *bodyReadCache) error {
-	valueType := value.Type()
-	for i := 0; i < value.NumField(); i++ {
-		field := value.Field(i)
-		fieldType := valueType.Field(i)
-		if fieldType.Anonymous && field.Kind() == reflect.Struct && !hasBindingTag(fieldType) {
-			if err := ctx.bindFields(field, cache); err != nil {
+type fieldBindSpec struct {
+	index       []int
+	name        string
+	displayName string
+	kind        fieldBindKind
+	bodyMode    string
+	fileTag     string
+	sources     []bindSource
+	defaultVal  string
+}
+
+type structBindPlan struct {
+	hasJSON bool
+	fields  []fieldBindSpec
+}
+
+var bindPlanCache sync.Map // map[reflect.Type]*structBindPlan
+
+func getStructBindPlan(t reflect.Type) *structBindPlan {
+	if cached, ok := bindPlanCache.Load(t); ok {
+		return cached.(*structBindPlan)
+	}
+	plan := buildStructBindPlan(t)
+	actual, _ := bindPlanCache.LoadOrStore(t, plan)
+	return actual.(*structBindPlan)
+}
+
+func buildStructBindPlan(t reflect.Type) *structBindPlan {
+	plan := &structBindPlan{
+		hasJSON: hasJSONFields(t),
+	}
+	collectBindSpecs(t, nil, &plan.fields)
+	return plan
+}
+
+func collectBindSpecs(t reflect.Type, prefix []int, out *[]fieldBindSpec) {
+	for i := 0; i < t.NumField(); i++ {
+		ft := t.Field(i)
+		idx := make([]int, len(prefix)+1)
+		copy(idx, prefix)
+		idx[len(prefix)] = i
+
+		if ft.Anonymous && ft.Type.Kind() == reflect.Struct && !hasBindingTag(ft) {
+			collectBindSpecs(ft.Type, idx, out)
+			continue
+		}
+		if ft.PkgPath != "" {
+			continue
+		}
+		if isBodyField(ft) {
+			mode := ft.Tag.Get("body")
+			if mode == "" {
+				mode = "json"
+			}
+			*out = append(*out, fieldBindSpec{
+				index:       idx,
+				name:        ft.Name,
+				displayName: fieldName(ft),
+				kind:        bindKindBody,
+				bodyMode:    mode,
+			})
+			continue
+		}
+		if isFileField(ft) {
+			*out = append(*out, fieldBindSpec{
+				index:       idx,
+				name:        ft.Name,
+				displayName: fieldName(ft),
+				kind:        bindKindFile,
+				fileTag:     ft.Tag.Get("file"),
+			})
+			continue
+		}
+		if ft.Type.Kind() == reflect.Struct && !hasBindingTag(ft) {
+			collectBindSpecs(ft.Type, idx, out)
+			continue
+		}
+		sources := parseBindSources(ft.Tag)
+		defaultVal := ft.Tag.Get("default")
+		if len(sources) == 0 && defaultVal == "" {
+			continue
+		}
+		*out = append(*out, fieldBindSpec{
+			index:       idx,
+			name:        ft.Name,
+			displayName: fieldName(ft),
+			kind:        bindKindValue,
+			sources:     sources,
+			defaultVal:  defaultVal,
+		})
+	}
+}
+
+func parseBindSources(tag reflect.StructTag) []bindSource {
+	var sources []bindSource
+	for _, key := range []string{"path", "param", "query", "header", "cookie", "form"} {
+		if name := tag.Get(key); name != "" && name != "-" {
+			sources = append(sources, bindSource{source: key, name: name})
+		}
+	}
+	if bindTag := tag.Get("bind"); bindTag != "" {
+		for _, part := range strings.Split(bindTag, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			source, name, ok := strings.Cut(part, ":")
+			if !ok || name == "" || name == "-" {
+				continue
+			}
+			sources = append(sources, bindSource{source: source, name: name})
+		}
+	}
+	return sources
+}
+
+func fieldByIndex(value reflect.Value, index []int) reflect.Value {
+	if len(index) == 1 {
+		return value.Field(index[0])
+	}
+	return value.FieldByIndex(index)
+}
+
+func (ctx *Context) bindStruct(value reflect.Value) error {
+	plan := getStructBindPlan(value.Type())
+	var cache bodyReadCache
+	if plan.hasJSON {
+		if err := ctx.bindJSONBody(value, &cache); err != nil {
+			return err
+		}
+	}
+	for i := range plan.fields {
+		spec := &plan.fields[i]
+		field := fieldByIndex(value, spec.index)
+		if !field.CanSet() {
+			continue
+		}
+		switch spec.kind {
+		case bindKindBody:
+			if err := ctx.bindBodyFieldPlan(field, spec, &cache); err != nil {
 				return err
 			}
-			continue
-		}
-		if !field.CanSet() || fieldType.PkgPath != "" {
-			continue
-		}
-		if isBodyField(fieldType) {
-			if err := ctx.bindBodyField(field, fieldType, cache); err != nil {
+		case bindKindFile:
+			if err := ctx.bindFileFieldPlan(field, spec); err != nil {
 				return err
 			}
-			continue
-		}
-		if isFileField(fieldType) {
-			if err := ctx.bindFileField(field, fieldType); err != nil {
-				return err
+		case bindKindValue:
+			raw, ok := ctx.bindingValueFromSources(spec.sources)
+			if !ok && spec.defaultVal != "" {
+				raw = spec.defaultVal
+				ok = true
 			}
-			continue
-		}
-		if field.Kind() == reflect.Struct && !hasBindingTag(fieldType) {
-			if err := ctx.bindFields(field, cache); err != nil {
-				return err
+			if !ok {
+				continue
 			}
-			continue
-		}
-		raw, ok := ctx.bindingValue(fieldType)
-		if !ok {
-			raw = fieldType.Tag.Get("default")
-			ok = raw != ""
-		}
-		if !ok {
-			continue
-		}
-		if err := setField(field, raw); err != nil {
-			return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "cast", Message: fmt.Sprintf("%s type conversion failed", fieldName(fieldType))})
+			if err := setField(field, raw); err != nil {
+				return validate.Invalid(validate.FieldError{Field: spec.name, Name: spec.displayName, Code: "cast", Message: fmt.Sprintf("%s type conversion failed", spec.displayName)})
+			}
 		}
 	}
 	return nil
 }
 
-func (ctx *Context) bindingValue(field reflect.StructField) (string, bool) {
-	if value, ok := ctx.valueFromTag("path", field.Tag.Get("path")); ok {
-		return value, true
-	}
-	if value, ok := ctx.valueFromTag("param", field.Tag.Get("param")); ok {
-		return value, true
-	}
-	if value, ok := ctx.valueFromTag("query", field.Tag.Get("query")); ok {
-		return value, true
-	}
-	if value, ok := ctx.valueFromTag("header", field.Tag.Get("header")); ok {
-		return value, true
-	}
-	if value, ok := ctx.valueFromTag("cookie", field.Tag.Get("cookie")); ok {
-		return value, true
-	}
-	if value, ok := ctx.valueFromTag("form", field.Tag.Get("form")); ok {
-		return value, true
-	}
-	return ctx.valueFromBindTag(field.Tag.Get("bind"))
-}
-
-func (ctx *Context) valueFromBindTag(tag string) (string, bool) {
-	for _, part := range strings.Split(tag, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		source, name, ok := strings.Cut(part, ":")
-		if !ok {
-			continue
-		}
-		if value, found := ctx.valueFromTag(source, name); found {
+func (ctx *Context) bindingValueFromSources(sources []bindSource) (string, bool) {
+	for i := range sources {
+		if value, ok := ctx.valueFromTag(sources[i].source, sources[i].name); ok {
 			return value, true
 		}
 	}
@@ -175,9 +267,12 @@ func (ctx *Context) valueFromTag(source string, name string) (string, bool) {
 		if ctx.request == nil {
 			return "", false
 		}
-		values, ok := ctx.request.URL.Query()[name]
+		values, ok := ctx.cachedQuery()[name]
 		if !ok || len(values) == 0 {
 			return "", false
+		}
+		if len(values) == 1 {
+			return values[0], true
 		}
 		return strings.Join(values, ","), true
 	case "header":
@@ -233,9 +328,6 @@ func (ctx *Context) readBoundedBody(cache *bodyReadCache) ([]byte, error) {
 
 func (ctx *Context) bindJSONBody(value reflect.Value, cache *bodyReadCache) error {
 	if ctx.request == nil || ctx.request.Body == nil || !strings.Contains(ctx.request.Header.Get("Content-Type"), "application/json") {
-		return nil
-	}
-	if !hasJSONFields(value.Type()) {
 		return nil
 	}
 	body, err := ctx.readBoundedBody(cache)
@@ -301,23 +393,20 @@ func isBodyField(field reflect.StructField) bool {
 	return field.Tag.Get("body") != "" || field.Name == "Body"
 }
 
-func (ctx *Context) bindBodyField(field reflect.Value, fieldType reflect.StructField, cache *bodyReadCache) error {
+func (ctx *Context) bindBodyFieldPlan(field reflect.Value, spec *fieldBindSpec, cache *bodyReadCache) error {
 	if ctx.request == nil || ctx.request.Body == nil {
 		return nil
 	}
-	mode := fieldType.Tag.Get("body")
-	if mode == "" {
-		mode = "json"
-	}
+	mode := spec.bodyMode
 	if mode == "stream" {
 		return setStreamField(field, ctx.request)
 	}
 	body, err := ctx.readBoundedBody(cache)
 	if err != nil {
 		if errors.Is(err, errBodyTooLarge) {
-			return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "body_too_large", Message: errBodyTooLarge.Error()})
+			return validate.Invalid(validate.FieldError{Field: spec.name, Name: spec.displayName, Code: "body_too_large", Message: errBodyTooLarge.Error()})
 		}
-		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "body", Message: "failed to read request body"})
+		return validate.Invalid(validate.FieldError{Field: spec.name, Name: spec.displayName, Code: "body", Message: "failed to read request body"})
 	}
 	switch mode {
 	case "json":
@@ -329,7 +418,7 @@ func (ctx *Context) bindBodyField(field reflect.Value, fieldType reflect.StructF
 			return nil
 		}
 		if err := json.Unmarshal(body, field.Addr().Interface()); err != nil {
-			return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "json", Message: "invalid JSON format"})
+			return validate.Invalid(validate.FieldError{Field: spec.name, Name: spec.displayName, Code: "json", Message: "invalid JSON format"})
 		}
 	case "bytes":
 		if field.Kind() == reflect.Slice && field.Type().Elem().Kind() == reflect.Uint8 {
@@ -362,14 +451,14 @@ func isFileField(field reflect.StructField) bool {
 	return field.Tag.Get("file") != ""
 }
 
-func (ctx *Context) bindFileField(field reflect.Value, fieldType reflect.StructField) error {
+func (ctx *Context) bindFileFieldPlan(field reflect.Value, spec *fieldBindSpec) error {
 	if ctx.request == nil {
 		return nil
 	}
 	if err := ctx.request.ParseMultipartForm(32 << 20); err != nil && err != http.ErrNotMultipart {
-		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "file", Message: "failed to parse uploaded file"})
+		return validate.Invalid(validate.FieldError{Field: spec.name, Name: spec.displayName, Code: "file", Message: "failed to parse uploaded file"})
 	}
-	name := fieldType.Tag.Get("file")
+	name := spec.fileTag
 	if name == "" || name == "-" || ctx.request.MultipartForm == nil || ctx.request.MultipartForm.File == nil {
 		return nil
 	}
@@ -382,7 +471,7 @@ func (ctx *Context) bindFileField(field reflect.Value, fieldType reflect.StructF
 		for _, header := range files {
 			item, ok := uploadFileValue(header, field.Type().Elem())
 			if !ok {
-				return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "file", Message: "invalid file field type"})
+				return validate.Invalid(validate.FieldError{Field: spec.name, Name: spec.displayName, Code: "file", Message: "invalid file field type"})
 			}
 			items = reflect.Append(items, item)
 		}
@@ -391,7 +480,7 @@ func (ctx *Context) bindFileField(field reflect.Value, fieldType reflect.StructF
 	}
 	item, ok := uploadFileValue(files[0], field.Type())
 	if !ok {
-		return validate.Invalid(validate.FieldError{Field: fieldType.Name, Name: fieldName(fieldType), Code: "file", Message: "invalid file field type"})
+		return validate.Invalid(validate.FieldError{Field: spec.name, Name: spec.displayName, Code: "file", Message: "invalid file field type"})
 	}
 	field.Set(item)
 	return nil

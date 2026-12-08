@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"container/heap"
 	"context"
 	"fmt"
 	"sort"
@@ -13,11 +14,12 @@ import (
 // MemoryDriver creates an in-process queue driver.
 func MemoryDriver() Driver {
 	return &memoryDriver{
-		pending:   make(map[string]map[string]*JobMessage),
-		reserved:  make(map[string]map[string]*JobMessage),
-		failed:    make(map[string]map[string]*JobMessage),
-		unique:    make(map[string]uniqueLock),
-		instances: make(map[string]WorkerInstance),
+		pending:      make(map[string]map[string]*pendingEntry),
+		pendingHeaps: make(map[string]*pendingHeap),
+		reserved:     make(map[string]map[string]*JobMessage),
+		failed:       make(map[string]map[string]*JobMessage),
+		unique:       make(map[string]uniqueLock),
+		instances:    make(map[string]WorkerInstance),
 	}
 }
 
@@ -26,14 +28,57 @@ type uniqueLock struct {
 	expireAt time.Time
 }
 
+type pendingEntry struct {
+	msg   *JobMessage
+	index int
+}
+
+type pendingHeap []*pendingEntry
+
+func (h pendingHeap) Len() int { return len(h) }
+
+func (h pendingHeap) Less(i, j int) bool {
+	a, b := h[i].msg, h[j].msg
+	if a.RunAt.Equal(b.RunAt) {
+		if a.CreatedAt.Equal(b.CreatedAt) {
+			return a.ID < b.ID
+		}
+		return a.CreatedAt.Before(b.CreatedAt)
+	}
+	return a.RunAt.Before(b.RunAt)
+}
+
+func (h pendingHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index = i
+	h[j].index = j
+}
+
+func (h *pendingHeap) Push(x any) {
+	entry := x.(*pendingEntry)
+	entry.index = len(*h)
+	*h = append(*h, entry)
+}
+
+func (h *pendingHeap) Pop() any {
+	old := *h
+	n := len(old)
+	entry := old[n-1]
+	old[n-1] = nil
+	entry.index = -1
+	*h = old[:n-1]
+	return entry
+}
+
 type memoryDriver struct {
-	mu        sync.Mutex
-	pending   map[string]map[string]*JobMessage
-	reserved  map[string]map[string]*JobMessage
-	failed    map[string]map[string]*JobMessage
-	unique    map[string]uniqueLock
-	instances map[string]WorkerInstance
-	closed    bool
+	mu           sync.Mutex
+	pending      map[string]map[string]*pendingEntry
+	pendingHeaps map[string]*pendingHeap
+	reserved     map[string]map[string]*JobMessage
+	failed       map[string]map[string]*JobMessage
+	unique       map[string]uniqueLock
+	instances    map[string]WorkerInstance
+	closed       bool
 }
 
 func (driver *memoryDriver) Name() string { return "memory" }
@@ -80,7 +125,7 @@ func (driver *memoryDriver) Push(ctx context.Context, queueName string, job *Job
 		item.RunAt = now
 	}
 	item.UpdatedAt = now
-	driver.bucket(driver.pending, queueName)[item.ID] = item
+	driver.enqueuePendingLocked(queueName, item)
 	if key != "" {
 		driver.unique[key] = uniqueLock{id: item.ID, expireAt: uniqueExpireAt(now, item.UniqueTTL)}
 	}
@@ -104,19 +149,20 @@ func (driver *memoryDriver) Reserve(ctx context.Context, queueName string, limit
 	}
 	now := core.Now()
 	driver.requeueExpiredLocked(queueName, now)
-	candidates := make([]*JobMessage, 0, len(driver.pending[queueName]))
-	for _, item := range driver.pending[queueName] {
-		if !item.RunAt.After(now) {
-			candidates = append(candidates, item)
+	h := driver.pendingHeaps[queueName]
+	if h == nil || len(*h) == 0 {
+		return nil, nil
+	}
+	pendingBucket := driver.pending[queueName]
+	results := make([]*JobMessage, 0, min(limit, len(*h)))
+	for len(*h) > 0 && len(results) < limit {
+		top := (*h)[0]
+		if top.msg.RunAt.After(now) {
+			break
 		}
-	}
-	sortMessages(candidates)
-	if len(candidates) > limit {
-		candidates = candidates[:limit]
-	}
-	results := make([]*JobMessage, 0, len(candidates))
-	for _, item := range candidates {
-		delete(driver.pending[queueName], item.ID)
+		entry := heap.Pop(h).(*pendingEntry)
+		item := entry.msg
+		delete(pendingBucket, item.ID)
 		item.Attempt++
 		item.ReservedUntil = now.Add(lease)
 		item.UpdatedAt = now
@@ -158,7 +204,7 @@ func (driver *memoryDriver) Release(ctx context.Context, queueName string, id st
 	item.ReservedUntil = time.Time{}
 	item.LastError = reason
 	item.UpdatedAt = now
-	driver.bucket(driver.pending, queueName)[id] = item
+	driver.enqueuePendingLocked(queueName, item)
 	return nil
 }
 
@@ -207,7 +253,15 @@ func (driver *memoryDriver) Delete(ctx context.Context, queueName string, id str
 	}
 	driver.mu.Lock()
 	defer driver.mu.Unlock()
-	for _, store := range []map[string]map[string]*JobMessage{driver.pending, driver.reserved, driver.failed} {
+	if entry := driver.pending[queueName][id]; entry != nil {
+		delete(driver.pending[queueName], id)
+		if h := driver.pendingHeaps[queueName]; h != nil && entry.index >= 0 && entry.index < len(*h) {
+			heap.Remove(h, entry.index)
+		}
+		driver.deleteUniqueLocked(entry.msg)
+		return nil
+	}
+	for _, store := range []map[string]map[string]*JobMessage{driver.reserved, driver.failed} {
 		if item := store[queueName][id]; item != nil {
 			delete(store[queueName], id)
 			driver.deleteUniqueLocked(item)
@@ -247,9 +301,9 @@ func (driver *memoryDriver) Count(ctx context.Context, queueName string, state J
 	now := core.Now()
 	switch state {
 	case StatePending:
-		return int64(countMessages(driver.pending[queueName], func(item *JobMessage) bool { return !item.RunAt.After(now) })), nil
+		return int64(countPendingEntries(driver.pending[queueName], func(item *JobMessage) bool { return !item.RunAt.After(now) })), nil
 	case StateDelayed:
-		return int64(countMessages(driver.pending[queueName], func(item *JobMessage) bool { return item.RunAt.After(now) })), nil
+		return int64(countPendingEntries(driver.pending[queueName], func(item *JobMessage) bool { return item.RunAt.After(now) })), nil
 	case StateReserved:
 		return int64(len(driver.reserved[queueName])), nil
 	case StateFailed:
@@ -266,26 +320,36 @@ func (driver *memoryDriver) List(ctx context.Context, queueName string, query Jo
 	driver.mu.Lock()
 	defer driver.mu.Unlock()
 	now := core.Now()
-	var source map[string]*JobMessage
-	var filter func(*JobMessage) bool
+	var items []*JobMessage
 	switch query.State {
 	case StateDelayed:
-		source = driver.pending[queueName]
-		filter = func(item *JobMessage) bool { return item.RunAt.After(now) }
-	case StateReserved:
-		source = driver.reserved[queueName]
-	case StateFailed:
-		source = driver.failed[queueName]
-	default:
-		source = driver.pending[queueName]
-		filter = func(item *JobMessage) bool { return !item.RunAt.After(now) }
-	}
-	items := make([]*JobMessage, 0, len(source))
-	for _, item := range source {
-		if filter != nil && !filter(item) {
-			continue
+		source := driver.pending[queueName]
+		items = make([]*JobMessage, 0, len(source))
+		for _, entry := range source {
+			if entry.msg.RunAt.After(now) {
+				items = append(items, cloneMessage(entry.msg))
+			}
 		}
-		items = append(items, cloneMessage(item))
+	case StateReserved:
+		source := driver.reserved[queueName]
+		items = make([]*JobMessage, 0, len(source))
+		for _, item := range source {
+			items = append(items, cloneMessage(item))
+		}
+	case StateFailed:
+		source := driver.failed[queueName]
+		items = make([]*JobMessage, 0, len(source))
+		for _, item := range source {
+			items = append(items, cloneMessage(item))
+		}
+	default:
+		source := driver.pending[queueName]
+		items = make([]*JobMessage, 0, len(source))
+		for _, entry := range source {
+			if !entry.msg.RunAt.After(now) {
+				items = append(items, cloneMessage(entry.msg))
+			}
+		}
 	}
 	sortMessages(items)
 	return paginateMessages(items, query.Page, query.Limit), nil
@@ -368,6 +432,29 @@ func (driver *memoryDriver) bucket(store map[string]map[string]*JobMessage, queu
 	return store[queueName]
 }
 
+func (driver *memoryDriver) enqueuePendingLocked(queueName string, item *JobMessage) {
+	bucket := driver.pending[queueName]
+	if bucket == nil {
+		bucket = make(map[string]*pendingEntry)
+		driver.pending[queueName] = bucket
+	}
+	h := driver.pendingHeaps[queueName]
+	if h == nil {
+		h = &pendingHeap{}
+		driver.pendingHeaps[queueName] = h
+	}
+	if existing := bucket[item.ID]; existing != nil {
+		existing.msg = item
+		if existing.index >= 0 && existing.index < len(*h) {
+			heap.Fix(h, existing.index)
+		}
+		return
+	}
+	entry := &pendingEntry{msg: item, index: -1}
+	bucket[item.ID] = entry
+	heap.Push(h, entry)
+}
+
 func (driver *memoryDriver) requeueExpiredLocked(queueName string, now time.Time) {
 	for id, item := range driver.reserved[queueName] {
 		if item.ReservedUntil.IsZero() || item.ReservedUntil.After(now) {
@@ -377,7 +464,7 @@ func (driver *memoryDriver) requeueExpiredLocked(queueName string, now time.Time
 		item.ReservedUntil = time.Time{}
 		item.RunAt = now
 		item.UpdatedAt = now
-		driver.bucket(driver.pending, queueName)[id] = item
+		driver.enqueuePendingLocked(queueName, item)
 	}
 }
 
@@ -440,10 +527,10 @@ func sortMessages(items []*JobMessage) {
 	})
 }
 
-func countMessages(items map[string]*JobMessage, fn func(*JobMessage) bool) int {
+func countPendingEntries(items map[string]*pendingEntry, fn func(*JobMessage) bool) int {
 	count := 0
-	for _, item := range items {
-		if fn == nil || fn(item) {
+	for _, entry := range items {
+		if fn == nil || fn(entry.msg) {
 			count++
 		}
 	}

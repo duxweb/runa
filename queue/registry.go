@@ -28,6 +28,11 @@ const (
 	DefaultStopTimeout  = 30 * time.Second
 )
 
+type execChainKey struct {
+	worker string
+	job    string
+}
+
 // Registry stores queue drivers, queues, workers, and handlers.
 type Registry struct {
 	mu              sync.RWMutex
@@ -38,6 +43,8 @@ type Registry struct {
 	stats           map[string]*workerStats
 	middlewares     []Middleware
 	pushMiddlewares []PushMiddleware
+	execChains      atomic.Pointer[sync.Map]
+	pushChains      atomic.Pointer[sync.Map]
 	ids             atomic.Uint64
 }
 
@@ -50,10 +57,20 @@ func New() *Registry {
 		jobs:    make(map[string]jobEntry),
 		stats:   make(map[string]*workerStats),
 	}
+	registry.execChains.Store(&sync.Map{})
+	registry.pushChains.Store(&sync.Map{})
 	registry.RegisterDriver(DefaultDriver, MemoryDriver())
 	registry.Worker(DefaultWorker)
 	registry.Queue(DefaultQueue, Workers(DefaultWorker))
 	return registry
+}
+
+func (registry *Registry) invalidateExecChains() {
+	registry.execChains.Store(&sync.Map{})
+}
+
+func (registry *Registry) invalidatePushChains() {
+	registry.pushChains.Store(&sync.Map{})
 }
 
 // RegisterDriver registers a queue driver.
@@ -64,6 +81,7 @@ func (registry *Registry) RegisterDriver(name string, driver Driver) {
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	registry.drivers[name] = driver
+	registry.invalidatePushChains()
 }
 
 // Queue registers a queue.
@@ -80,6 +98,7 @@ func (registry *Registry) Queue(name string, options ...QueueOption) {
 		}
 	}
 	registry.queues[name] = queueEntry{name: name, options: opts, code: append([]QueueOption(nil), options...)}
+	registry.invalidatePushChains()
 }
 
 // Worker registers a worker.
@@ -94,6 +113,7 @@ func (registry *Registry) Worker(name string, options ...WorkerOption) {
 	if registry.stats[name] == nil {
 		registry.stats[name] = &workerStats{}
 	}
+	registry.invalidateExecChains()
 }
 
 // Config applies file/env config to already registered queues and workers.
@@ -181,6 +201,7 @@ func (registry *Registry) Use(worker string, middlewares ...Middleware) {
 				registry.middlewares = append(registry.middlewares, middleware)
 			}
 		}
+		registry.invalidateExecChains()
 		registry.mu.Unlock()
 		return
 	}
@@ -196,6 +217,7 @@ func (registry *Registry) Use(worker string, middlewares ...Middleware) {
 			}
 		}
 		registry.workers[worker] = entry
+		registry.invalidateExecChains()
 	}
 	registry.mu.Unlock()
 }
@@ -208,6 +230,7 @@ func (registry *Registry) UsePush(middlewares ...PushMiddleware) {
 			registry.pushMiddlewares = append(registry.pushMiddlewares, middleware)
 		}
 	}
+	registry.invalidatePushChains()
 	registry.mu.Unlock()
 }
 
@@ -255,6 +278,7 @@ func (registry *Registry) Job[T any](name string, handler Handler[T], options ..
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	registry.jobs[name] = entry
+	registry.invalidateExecChains()
 }
 
 // Push serializes and pushes a typed job into a queue.
@@ -326,14 +350,52 @@ func (registry *Registry) PushMessage(ctx context.Context, queueName string, nam
 		Attempt:        0,
 		LastError:      "",
 	}
-	call := PushHandlerFunc(func(ctx context.Context, queue string, job *JobMessage) (string, error) {
-		return driver.Push(ctx, queue, job)
-	})
+	call := registry.compiledPushHandler(queue.name, driver)
+	return call(ctx, queue.name, message)
+}
+
+func (registry *Registry) compiledPushHandler(queueName string, driver Driver) PushHandlerFunc {
+	cache := registry.pushChains.Load()
+	if cache != nil {
+		if cached, ok := cache.Load(queueName); ok {
+			return cached.(PushHandlerFunc)
+		}
+	}
 	middlewares := registry.pushMiddlewareSnapshot()
+	call := PushHandlerFunc(driver.Push)
 	for i := len(middlewares) - 1; i >= 0; i-- {
 		call = middlewares[i](call)
 	}
-	return call(ctx, queue.name, message)
+	if cache != nil {
+		cache.Store(queueName, call)
+	}
+	return call
+}
+
+func (registry *Registry) compiledExecHandler(worker workerEntry, jobName string) (HandlerFunc, error) {
+	key := execChainKey{worker: worker.name, job: jobName}
+	cache := registry.execChains.Load()
+	if cache != nil {
+		if cached, ok := cache.Load(key); ok {
+			return cached.(HandlerFunc), nil
+		}
+	}
+	entry, err := registry.job(jobName)
+	if err != nil {
+		return nil, err
+	}
+	call := entry.call
+	for i := len(worker.options.Middlewares) - 1; i >= 0; i-- {
+		call = worker.options.Middlewares[i](call)
+	}
+	middlewares := registry.middlewareSnapshot()
+	for i := len(middlewares) - 1; i >= 0; i-- {
+		call = middlewares[i](call)
+	}
+	if cache != nil {
+		cache.Store(key, call)
+	}
+	return call, nil
 }
 
 func normalizeUniqueStrategy(unique string, strategy string) string {

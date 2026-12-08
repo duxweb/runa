@@ -22,6 +22,8 @@ type AssetResolver interface {
 	URL(domain string, path string) string
 }
 
+type serviceNotFound struct{}
+
 // Service returns an app-scoped service injected by the route registry.
 func (ctx *Context) Service[T any](name ...string) T {
 	var zero T
@@ -37,18 +39,38 @@ func (ctx *Context) Service[T any](name ...string) T {
 			return value
 		}
 	}
+	targetType := reflect.TypeFor[T]()
 	if ctx.servicesByType != nil {
-		if value, ok := ctx.servicesByType[reflect.TypeFor[T]()].(T); ok {
+		if value, ok := ctx.servicesByType[targetType].(T); ok {
 			return value
 		}
 	}
-	if value, ok := ctx.services[typeKeyOf[T]()].(T); ok {
+	if ctx.serviceCache != nil {
+		if cached, ok := ctx.serviceCache.Load(targetType); ok {
+			if _, missing := cached.(serviceNotFound); missing {
+				return zero
+			}
+			if typed, ok := cached.(T); ok {
+				return typed
+			}
+		}
+	}
+	if value, ok := ctx.services[typeKeyFromType(targetType)].(T); ok {
+		if ctx.serviceCache != nil {
+			ctx.serviceCache.Store(targetType, value)
+		}
 		return value
 	}
 	for _, value := range ctx.services {
 		if typed, ok := value.(T); ok {
+			if ctx.serviceCache != nil {
+				ctx.serviceCache.Store(targetType, typed)
+			}
 			return typed
 		}
+	}
+	if ctx.serviceCache != nil {
+		ctx.serviceCache.Store(targetType, serviceNotFound{})
 	}
 	return zero
 }

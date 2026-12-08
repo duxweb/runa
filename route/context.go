@@ -11,9 +11,11 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/duxweb/runa/config"
 	"github.com/duxweb/runa/core"
@@ -36,8 +38,11 @@ type Context struct {
 	config         *config.Store
 	services       map[string]any
 	servicesByType map[reflect.Type]any
+	serviceCache   *sync.Map
 	savers         []func(context.Context) error
 	viewDomain     string
+	queryValues    url.Values
+	queryParsed    bool
 }
 
 // NewContext creates a route context.
@@ -141,6 +146,10 @@ func (ctx *Context) Clone(writer http.ResponseWriter, request *http.Request, chi
 	cloned.writer = writer
 	cloned.request = request
 	cloned.scope = childScope
+	if request != ctx.request {
+		cloned.queryValues = nil
+		cloned.queryParsed = false
+	}
 	if len(ctx.savers) > 0 {
 		cloned.savers = append([]func(context.Context) error(nil), ctx.savers...)
 	} else {
@@ -176,12 +185,24 @@ func (ctx *Context) Param[T any](name string, fallback ...T) T {
 	return core.Cast[T](ctx.params[name], fallback...)
 }
 
+func (ctx *Context) cachedQuery() url.Values {
+	if ctx.queryParsed {
+		return ctx.queryValues
+	}
+	ctx.queryParsed = true
+	if ctx.request == nil || ctx.request.URL == nil || ctx.request.URL.RawQuery == "" {
+		return nil
+	}
+	ctx.queryValues = ctx.request.URL.Query()
+	return ctx.queryValues
+}
+
 // Query returns a query value cast to T.
 func (ctx *Context) Query[T any](name string, fallback ...T) T {
 	if ctx == nil || ctx.request == nil {
 		return core.Cast[T](nil, fallback...)
 	}
-	return core.Cast[T](ctx.request.URL.Query().Get(name), fallback...)
+	return core.Cast[T](ctx.cachedQuery().Get(name), fallback...)
 }
 
 // Header returns a request header cast to T.
@@ -247,10 +268,14 @@ func (ctx *Context) File(name string) (*multipart.FileHeader, bool) {
 
 // Error creates a route-layer HTTP error.
 func (ctx *Context) Error(status int, value any, params ...core.Map) error {
+	var frames []runtime.Frame
+	if status >= http.StatusInternalServerError {
+		frames = captureFrames(1)
+	}
 	err := &HTTPError{
 		Status: status,
 		Params: firstMap(params...),
-		frames: captureFrames(1),
+		frames: frames,
 	}
 	switch typed := value.(type) {
 	case nil:
