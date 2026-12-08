@@ -23,10 +23,10 @@ import (
 
 // Context is Runa's HTTP request context.
 type Context struct {
-	writer   http.ResponseWriter
-	recorder StatusRecorder
-	request  *http.Request
-	reqCtx   context.Context
+	writer      http.ResponseWriter
+	recorder    StatusRecorder
+	request     *http.Request
+	reqCtx      context.Context
 	reqCtxDirty bool
 	route       *Route
 	params      map[string]string

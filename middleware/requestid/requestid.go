@@ -17,8 +17,8 @@ const defaultHeader = "X-Request-Id"
 const maxRequestIDLength = 128
 
 var (
-	processPrefix [8]byte
-	idCounter     uint64
+	processPrefix   [8]byte
+	idCounter       uint64
 	fallbackCounter uint64
 )
 
