@@ -73,7 +73,7 @@ func sensitiveKey(key string) bool {
 	})
 	for _, part := range parts {
 		switch part {
-		case "secret", "password", "passwd", "token", "apikey", "api_key", "key", "credential", "credentials":
+		case "secret", "secrets", "password", "passwd", "token", "apikey", "api_key", "key", "credential", "credentials":
 			return true
 		}
 	}

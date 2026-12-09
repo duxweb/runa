@@ -158,6 +158,9 @@ func TestShowCommandMasksSensitiveValues(t *testing.T) {
 	if err := store.Set("app.secret", "plain-value"); err != nil {
 		t.Fatalf("set secret: %v", err)
 	}
+	if err := store.Set("app.previous_secrets", []string{"old-secret-value"}); err != nil {
+		t.Fatalf("set previous_secrets: %v", err)
+	}
 	if err := store.Set("app.name", "runa"); err != nil {
 		t.Fatalf("set name: %v", err)
 	}
@@ -169,7 +172,7 @@ func TestShowCommandMasksSensitiveValues(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 	body := output.String()
-	if strings.Contains(body, "plain-value") || !strings.Contains(body, "***") || !strings.Contains(body, "runa") {
+	if strings.Contains(body, "plain-value") || strings.Contains(body, "old-secret-value") || !strings.Contains(body, "***") || !strings.Contains(body, "runa") {
 		t.Fatalf("output = %q", body)
 	}
 }

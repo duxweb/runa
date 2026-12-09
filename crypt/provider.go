@@ -98,7 +98,11 @@ func (*providerItem) Priority() int { return -500 }
 
 func (item *providerItem) Init(_ context.Context, ctx provider.Context) error {
 	provider.ProvideValueOnce(ctx, item.cipher)
-	return nil
+	defaultPath := defaultAppConfigPath(ctx.App())
+	return ctx.RegisterCommand(
+		keyCommand{defaultPath: defaultPath},
+		rotateCommand{defaultPath: defaultPath},
+	)
 }
 
 func (item *providerItem) Register(ctx provider.Context) error {
