@@ -33,6 +33,7 @@ use (
 	./crud
 	./crud/excelize
 	./crud/orostore
+	./crypt
 	./database
 	./database/oro
 	./database/redis
