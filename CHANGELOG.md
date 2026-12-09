@@ -4,6 +4,24 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ## [Unreleased]
 
+## v0.1.8 - 2026-12-09
+
+### Added
+
+- Added the `github.com/duxweb/runa/crypt` (`crypt/v0.1.8`) submodule providing zero-dependency AES-256-GCM encryption, HMAC-SHA256 signing, `previous_secrets` key rotation, purpose-isolated key derivation (`Derive` / `DeriveKey`), TOML config file updating (`UpdateConfigFile`), and built-in `crypt:key` / `crypt:rotate` CLI commands via `crypt.Provider()`.
+- Added `openapi` route middlewares, single and multi-account Basic Auth (`BasicAuth` / `BasicAuthUsers`), and config file binding (`config/openapi.toml` and `config/app.toml` `[docs]`).
+- Updated `skills/runa/SKILL.md` with built-in capability guardrails and added `skills/runa/references/api-cheatsheet.md`.
+
+### Fixed
+
+- Mask plural `"secrets"` config keys (such as `app.previous_secrets`) in `config:show` output.
+
+## v0.1.6 - 2026-12-08
+
+### Changed
+
+- Optimized `route` hot-path matching and `requestid` zero-allocation fast path, and refreshed the 6-framework benchmark suite results.
+
 ## v0.1.5 - 2026-12-08
 
 ### Added

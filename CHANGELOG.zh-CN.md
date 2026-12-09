@@ -4,6 +4,24 @@
 
 ## [未发布]
 
+## v0.1.8 - 2026-12-09
+
+### 新增
+
+- 新增 `github.com/duxweb/runa/crypt`（`crypt/v0.1.8`）子模块，提供零额外依赖的 AES-256-GCM 文本加解密、HMAC-SHA256 签名、`previous_secrets` 密钥轮换、按用途隔离派生（`Derive` / `DeriveKey`）、TOML 配置文件原子更新（`UpdateConfigFile`），并通过 `crypt.Provider()` 内置注册 `crypt:key` 与 `crypt:rotate` 命令。
+- 为 `openapi` 新增路由中间件、单账号与多账号 Basic Auth（`BasicAuth` / `BasicAuthUsers`）以及配置文件绑定（`config/openapi.toml` 与 `config/app.toml` `[docs]`）。
+- 更新 `skills/runa/SKILL.md` 增加优先复用内置能力约束，并新增 `skills/runa/references/api-cheatsheet.md` 速查表。
+
+### 修复
+
+- 修复 `config:show` 脱敏规则未覆盖复数 `"secrets"` 键名（如 `app.previous_secrets`）的问题。
+
+## v0.1.6 - 2026-12-08
+
+### 变更
+
+- 优化 `route` 路由热路径与 `requestid` 零分配快路径，并更新 6 框架基准压测数据。
+
 ## v0.1.5 - 2026-12-08
 
 ### 新增
