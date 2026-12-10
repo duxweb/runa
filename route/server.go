@@ -146,41 +146,102 @@ type startupTool struct {
 	URL  string
 }
 
+type startupDoc struct {
+	Name     string
+	JSONPath string
+	UIPath   string
+}
+
 func startupTools(registry *Registry, baseURL string) []startupTool {
 	if registry == nil {
 		return nil
 	}
 	routes := registry.Routes()
-	paths := make(map[string]string)
-	add := func(name string, path string) {
-		if path == "" || paths[name] != "" {
-			return
+	var consolePath, observePath string
+	var docs []startupDoc
+	docIndex := make(map[string]int)
+	upsertDoc := func(name, jsonPath, uiPath string) {
+		idx, ok := docIndex[name]
+		if !ok {
+			idx = len(docs)
+			docIndex[name] = idx
+			docs = append(docs, startupDoc{Name: name})
 		}
-		paths[name] = path
+		if jsonPath != "" && docs[idx].JSONPath == "" {
+			docs[idx].JSONPath = jsonPath
+		}
+		if uiPath != "" && docs[idx].UIPath == "" {
+			docs[idx].UIPath = uiPath
+		}
 	}
 	for _, item := range routes {
 		if item == nil || item.Method != "GET" {
 			continue
 		}
 		path := routePath(item)
+		kind := item.MetaAs[string]("openapi_kind")
 		switch {
 		case path == "/__runa" || strings.HasPrefix(path, "/__runa/"):
-			add("Console", "/__runa")
-		case strings.HasSuffix(path, "/openapi.json") || strings.HasSuffix(path, "/docs/openapi.json"):
-			add("OpenAPI", path)
-		case path == "/docs" || strings.HasSuffix(path, "/docs"):
-			add("Docs", path)
+			if consolePath == "" {
+				consolePath = "/__runa"
+			}
+		case kind == "json" || strings.HasSuffix(path, "/openapi.json") || strings.HasSuffix(path, "/docs/openapi.json"):
+			upsertDoc(startupDocName(item, path), path, "")
+		case kind == "ui" || path == "/docs" || strings.HasSuffix(path, "/docs"):
+			upsertDoc(startupDocName(item, path), "", path)
 		case item.MetaAs[bool]("observe") || path == "/debug/health" || path == "/debug/ready" || strings.HasPrefix(path, "/debug/"):
-			add("Observe", observeMountPath(path))
+			if observePath == "" {
+				observePath = observeMountPath(path)
+			}
 		}
 	}
 	var tools []startupTool
-	for _, name := range []string{"Console", "OpenAPI", "Docs", "Observe"} {
-		if path := paths[name]; path != "" {
-			tools = append(tools, startupTool{Name: name, URL: joinURL(baseURL, path)})
+	if consolePath != "" {
+		tools = append(tools, startupTool{Name: "Console", URL: joinURL(baseURL, consolePath)})
+	}
+	if len(docs) == 1 {
+		if docs[0].JSONPath != "" {
+			tools = append(tools, startupTool{Name: "OpenAPI", URL: joinURL(baseURL, docs[0].JSONPath)})
+		}
+		if docs[0].UIPath != "" {
+			tools = append(tools, startupTool{Name: "Docs", URL: joinURL(baseURL, docs[0].UIPath)})
+		}
+	} else {
+		for _, doc := range docs {
+			if doc.UIPath != "" {
+				tools = append(tools, startupTool{Name: fmt.Sprintf("Docs [%s]", doc.Name), URL: joinURL(baseURL, doc.UIPath)})
+			} else if doc.JSONPath != "" {
+				tools = append(tools, startupTool{Name: fmt.Sprintf("OpenAPI [%s]", doc.Name), URL: joinURL(baseURL, doc.JSONPath)})
+			}
 		}
 	}
+	if observePath != "" {
+		tools = append(tools, startupTool{Name: "Observe", URL: joinURL(baseURL, observePath)})
+	}
 	return tools
+}
+
+func startupDocName(item *Route, path string) string {
+	if item != nil {
+		if name := strings.TrimSpace(item.MetaAs[string]("openapi_doc")); name != "" {
+			return name
+		}
+	}
+	trimmed := path
+	for _, suffix := range []string{"/docs/openapi.json", "/openapi.json", "/docs"} {
+		if strings.HasSuffix(trimmed, suffix) {
+			trimmed = strings.TrimSuffix(trimmed, suffix)
+			break
+		}
+	}
+	trimmed = strings.Trim(trimmed, "/")
+	if trimmed == "" {
+		return "default"
+	}
+	if idx := strings.LastIndex(trimmed, "/"); idx >= 0 {
+		return trimmed[idx+1:]
+	}
+	return trimmed
 }
 
 func observeMountPath(path string) string {

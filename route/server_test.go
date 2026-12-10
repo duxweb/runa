@@ -99,6 +99,52 @@ func TestStartupTools(t *testing.T) {
 	}
 }
 
+func TestStartupToolsMultipleDocs(t *testing.T) {
+	registry := New()
+	registry.Get("/api/admin/openapi.json", func(ctx *Context) error { return nil }).SkipDoc().Meta("openapi_doc", "admin").Meta("openapi_kind", "json")
+	registry.Get("/api/admin/docs", func(ctx *Context) error { return nil }).SkipDoc().Meta("openapi_doc", "admin").Meta("openapi_kind", "ui")
+	registry.Get("/api/openapi.json", func(ctx *Context) error { return nil }).SkipDoc().Meta("openapi_doc", "api").Meta("openapi_kind", "json")
+	registry.Get("/api/docs", func(ctx *Context) error { return nil }).SkipDoc().Meta("openapi_doc", "api").Meta("openapi_kind", "ui")
+	registry.Get("/v1/openapi.json", func(ctx *Context) error { return nil }).SkipDoc().Meta("openapi_doc", "relay").Meta("openapi_kind", "json")
+	registry.Get("/v1/docs", func(ctx *Context) error { return nil }).SkipDoc().Meta("openapi_doc", "relay").Meta("openapi_kind", "ui")
+	registry.Get("/internal/openapi.json", func(ctx *Context) error { return nil }).SkipDoc().Meta("openapi_doc", "internal").Meta("openapi_kind", "json")
+
+	tools := startupTools(registry, "http://localhost:8080")
+	expected := []startupTool{
+		{Name: "Docs [admin]", URL: "http://localhost:8080/api/admin/docs"},
+		{Name: "Docs [api]", URL: "http://localhost:8080/api/docs"},
+		{Name: "Docs [relay]", URL: "http://localhost:8080/v1/docs"},
+		{Name: "OpenAPI [internal]", URL: "http://localhost:8080/internal/openapi.json"},
+	}
+	if len(tools) != len(expected) {
+		t.Fatalf("tools = %#v, want %#v", tools, expected)
+	}
+	for index, item := range expected {
+		if tools[index] != item {
+			t.Fatalf("tools[%d] = %#v, want %#v", index, tools[index], item)
+		}
+	}
+
+	// Fallback name derivation when openapi_doc meta is absent.
+	fallback := New()
+	fallback.Get("/api/admin/openapi.json", func(ctx *Context) error { return nil }).SkipDoc()
+	fallback.Get("/api/admin/docs", func(ctx *Context) error { return nil }).SkipDoc()
+	fallback.Get("/api/docs", func(ctx *Context) error { return nil }).SkipDoc()
+	fallbackTools := startupTools(fallback, "http://localhost:8080")
+	expectedFallback := []startupTool{
+		{Name: "Docs [admin]", URL: "http://localhost:8080/api/admin/docs"},
+		{Name: "Docs [api]", URL: "http://localhost:8080/api/docs"},
+	}
+	if len(fallbackTools) != len(expectedFallback) {
+		t.Fatalf("fallbackTools = %#v, want %#v", fallbackTools, expectedFallback)
+	}
+	for index, item := range expectedFallback {
+		if fallbackTools[index] != item {
+			t.Fatalf("fallbackTools[%d] = %#v, want %#v", index, fallbackTools[index], item)
+		}
+	}
+}
+
 func TestDisplayBind(t *testing.T) {
 	cases := map[string]string{
 		":8080":          "*:8080",

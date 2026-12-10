@@ -115,7 +115,7 @@ func (registry *Registry) mountConfig(routes *route.Registry, config Config) Con
 				return ctx.Error(404, "OpenAPI document not found")
 			}
 			return ctx.Blob(core.MIMEApplicationJSON, body)
-		}).SkipDoc()
+		}).SkipDoc().Meta("openapi_doc", config.Name).Meta("openapi_kind", "json")
 		if len(middlewares) > 0 {
 			item.Use(middlewares...)
 		}
@@ -130,7 +130,7 @@ func (registry *Registry) mountConfig(routes *route.Registry, config Config) Con
 				return ctx.Error(404, "OpenAPI JSON path not configured")
 			}
 			return ctx.HTML(current.Viewer.HTML(current, current.JSONPath))
-		}).SkipDoc()
+		}).SkipDoc().Meta("openapi_doc", config.Name).Meta("openapi_kind", "ui")
 		if len(middlewares) > 0 {
 			item.Use(middlewares...)
 		}

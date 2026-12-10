@@ -2,6 +2,9 @@ package schedule
 
 import (
 	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,4 +167,80 @@ func TestInfoPopulatesNextRun(t *testing.T) {
 	if len(items) != 2 || !items[0].NextRun.Equal(want) || !items[1].NextRun.IsZero() {
 		t.Fatalf("items = %#v", items)
 	}
+}
+
+func TestOnStartReplaceByPrefixAndConcurrentReload(t *testing.T) {
+	ctx := context.Background()
+	tasks := task.New()
+	tasks.Register[schedulePayload]("static.sync", func(context.Context, *task.TaskOf[schedulePayload]) error { return nil })
+
+	registry := New()
+	registry.Register("static.job", "0 * * * *", "static.sync", schedulePayload{ID: 1})
+
+	var fired atomic.Int32
+	registry.OnStart(func(context.Context) error {
+		registry.ReplaceByPrefix("db:",
+			DynamicEntry{Name: "db:1", Spec: "1s", Enabled: true, Handler: func(context.Context) { fired.Add(1) }},
+			DynamicEntry{Name: "db:2", Spec: "0 * * * *", Enabled: true, Handler: func(context.Context) {}},
+		)
+		return nil
+	})
+	if err := registry.Freeze(tasks); err != nil {
+		t.Fatalf("Freeze failed: %v", err)
+	}
+
+	unit := NewUnit(registry, tasks)
+	if err := unit.Start(ctx); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	t.Cleanup(func() { _ = unit.Stop(ctx) })
+
+	if got := registry.ActiveEntries(); got != 3 {
+		t.Fatalf("ActiveEntries after OnStart = %d, want 3 (1 static + 2 dynamic)", got)
+	}
+
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for fired.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if fired.Load() == 0 {
+		t.Fatal("expected dynamic handler to execute after OnStart")
+	}
+
+	// ReplaceByPrefix replaces only db:* while preserving static.job.
+	registry.ReplaceByPrefix("db:",
+		DynamicEntry{Name: "db:10", Spec: "0 * * * *", Enabled: true, Handler: func(context.Context) {}},
+		DynamicEntry{Name: "db:11", Spec: "0 * * * *", Enabled: true, Handler: func(context.Context) {}},
+		DynamicEntry{Name: "db:12", Spec: "0 * * * *", Enabled: true, Handler: func(context.Context) {}},
+	)
+
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if err := registry.Reload(ctx); err != nil {
+				t.Errorf("Reload %d failed: %v", idx, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if got := registry.ActiveEntries(); got != 4 {
+		t.Fatalf("ActiveEntries after Reload = %d, want 4 (1 static + 3 dynamic)", got)
+	}
+	if gen := registry.ReloadGeneration(); gen < 12 {
+		t.Fatalf("ReloadGeneration = %d, want >= 12", gen)
+	}
+
+	if err := unit.Stop(ctx); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if err := registry.Reload(ctx); err != nil {
+		t.Fatalf("Reload after Stop failed: %v", err)
+	}
+	if got := unit.ActiveEntries(); got != 0 {
+		t.Fatalf("ActiveEntries after Stop + Reload = %d, want 0", got)
+	}
+	_ = fmt.Sprint(registry.Info())
 }

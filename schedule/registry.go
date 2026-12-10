@@ -1,11 +1,16 @@
 package schedule
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // Registry stores schedules.
 type Registry struct {
 	mu      sync.RWMutex
 	entries map[string][]entry
+	onStart []func(context.Context) error
+	unit    *Unit
 }
 
 // New creates a registry.
