@@ -3,9 +3,9 @@ module github.com/duxweb/runa/database/oro
 go 1.27.3
 
 require (
-	github.com/duxweb/oro v0.1.7-0.20261212042422-bb9b09466a1e
-	github.com/duxweb/runa/core v0.1.7-0.20261212042506-1692e2c33fa3
-	github.com/duxweb/runa/database v0.1.7-0.20261212042530-e595ce45775a
+	github.com/duxweb/oro v0.1.7
+	github.com/duxweb/runa/core v0.1.7
+	github.com/duxweb/runa/database v0.1.7
 	github.com/duxweb/runa/log v0.1.5
 	modernc.org/sqlite v1.53.0
 )
@@ -13,7 +13,7 @@ require (
 require (
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/duxweb/runa v0.1.10-0.20261212042516-3a194d908a07 // indirect
+	github.com/duxweb/runa v0.1.10 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/lmittmann/tint v1.1.3 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect
