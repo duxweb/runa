@@ -170,48 +170,18 @@ func WriteResponse(w http.ResponseWriter, ctx context.Context, events *adk.Async
 		_ = controller.Flush()
 	}()
 	finishReason := "stop"
-	type eventResult struct {
-		event *adk.AgentEvent
-		ok    bool
-	}
-	eventCh := make(chan eventResult)
-	pumpStop := make(chan struct{})
-	go func() {
-		defer close(eventCh)
-		for {
-			event, ok := events.Next()
-			select {
-			case eventCh <- eventResult{event: event, ok: ok}:
-				if !ok {
-					return
-				}
-			case <-pumpStop:
-				return
-			}
-		}
-	}()
-	defer close(pumpStop)
-
-eventLoop:
+	nextEvent, stopEvents := PullEvents(ctx, events)
+	defer stopEvents()
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
+		event, readErr := nextEvent()
+		if readErr == io.EOF {
+			break
 		}
-		var event *adk.AgentEvent
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case res, open := <-eventCh:
-			if !open || !res.ok {
-				break eventLoop
-			}
-			event = res.event
+		if readErr != nil {
+			return readErr
 		}
 		if event == nil {
 			continue
-		}
-		if event.Err != nil {
-			return event.Err
 		}
 		if event.Output != nil && event.Output.MessageOutput != nil {
 			variant := event.Output.MessageOutput
@@ -284,6 +254,15 @@ eventLoop:
 		}
 	}
 	return err
+}
+
+func closeEventStream(event *adk.AgentEvent) {
+	if event == nil || event.Output == nil || event.Output.MessageOutput == nil {
+		return
+	}
+	if output := event.Output.MessageOutput; output.IsStreaming && output.MessageStream != nil {
+		output.MessageStream.Close()
+	}
 }
 
 func WriteEvents(w http.ResponseWriter, ctx context.Context, events *adk.AsyncIterator[*adk.AgentEvent], options StreamOptions) error {
@@ -374,47 +353,16 @@ func writeMessageStream(ctx context.Context, write func(any) error, stream *sche
 	if stream == nil {
 		return textOpen, reasoningOpen, nil, nil
 	}
-	type chunkResult struct {
-		msg *schema.Message
-		err error
-	}
-	chunkCh := make(chan chunkResult)
-	stop := make(chan struct{})
-	go func() {
-		defer close(chunkCh)
-		defer stream.Close()
-		for {
-			msg, err := stream.Recv()
-			select {
-			case chunkCh <- chunkResult{msg: msg, err: err}:
-				if err != nil {
-					return
-				}
-			case <-stop:
-				return
-			}
-		}
-	}()
-	defer close(stop)
-
+	nextChunk, stopChunks := PullMessages(ctx, stream)
+	defer stopChunks()
 	var messageChunks []*schema.Message
-chunkLoop:
 	for {
-		if err := ctx.Err(); err != nil {
-			return textOpen, reasoningOpen, nil, err
+		message, readErr := nextChunk()
+		if readErr == io.EOF {
+			break
 		}
-		var message *schema.Message
-		select {
-		case <-ctx.Done():
-			return textOpen, reasoningOpen, nil, ctx.Err()
-		case res, open := <-chunkCh:
-			if !open || errors.Is(res.err, io.EOF) {
-				break chunkLoop
-			}
-			if res.err != nil {
-				return textOpen, reasoningOpen, nil, res.err
-			}
-			message = res.msg
+		if readErr != nil {
+			return textOpen, reasoningOpen, nil, readErr
 		}
 		if message == nil {
 			continue
@@ -445,15 +393,13 @@ chunkLoop:
 	}
 	var combined *schema.Message
 	if len(messageChunks) > 0 {
-		for _, message := range messageChunks {
-			if message.Role == "" {
-				message.Role = role
-			}
-		}
 		var err error
 		combined, err = schema.ConcatMessages(messageChunks)
 		if err != nil {
 			return textOpen, reasoningOpen, nil, err
+		}
+		if combined.Role == "" {
+			combined.Role = role
 		}
 		if role == schema.Tool || combined.Role == schema.Tool {
 			if combined.ToolName == "" {

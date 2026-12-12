@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/cloudwego/eino/components/model"
@@ -37,10 +40,10 @@ func providerName(name string) string {
 }
 
 func (wrapper *toolNamesModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
-	return &toolNamesModel{base: wrapper.base, bound: tools}, nil
+	return &toolNamesModel{base: wrapper.base, bound: slices.Clone(tools)}, nil
 }
 
-func (wrapper *toolNamesModel) prepare(input []*schema.Message, options []model.Option) ([]*schema.Message, []model.Option, map[string]string) {
+func (wrapper *toolNamesModel) prepare(input []*schema.Message, options []model.Option) ([]*schema.Message, []model.Option, map[string]string, error) {
 	common := model.GetCommonOptions(&model.Options{}, options...)
 	tools := common.Tools
 	if tools == nil {
@@ -49,8 +52,14 @@ func (wrapper *toolNamesModel) prepare(input []*schema.Message, options []model.
 	names := make(map[string]string)
 	mapped := make([]*schema.ToolInfo, len(tools))
 	for index, tool := range tools {
+		if tool == nil || tool.Name == "" {
+			return nil, nil, nil, errors.New("ai: tool name is required")
+		}
 		copied := *tool
 		copied.Name = providerName(tool.Name)
+		if original, ok := names[copied.Name]; ok && original != tool.Name {
+			return nil, nil, nil, fmt.Errorf("ai: provider tool name collision between %s and %s", original, tool.Name)
+		}
 		names[copied.Name] = tool.Name
 		mapped[index] = &copied
 	}
@@ -69,7 +78,7 @@ func (wrapper *toolNamesModel) prepare(input []*schema.Message, options []model.
 	for index, message := range input {
 		messages[index] = renameMessage(message, providerName)
 	}
-	return messages, opts, names
+	return messages, opts, names, nil
 }
 
 func renameMessage(message *schema.Message, rename func(string) string) *schema.Message {
@@ -90,28 +99,36 @@ func renameMessage(message *schema.Message, rename func(string) string) *schema.
 }
 
 func (wrapper *toolNamesModel) Generate(ctx context.Context, input []*schema.Message, options ...model.Option) (*schema.Message, error) {
-	messages, opts, names := wrapper.prepare(input, options)
+	messages, opts, names, err := wrapper.prepare(input, options)
+	if err != nil {
+		return nil, err
+	}
 	output, err := wrapper.base.Generate(ctx, messages, opts...)
-	return renameMessage(output, func(name string) string {
+	return restoreMessage(output, names), err
+}
+
+func restoreMessage(msg *schema.Message, names map[string]string) *schema.Message {
+	return renameMessage(msg, func(name string) string {
 		if original := names[name]; original != "" {
 			return original
 		}
 		return name
-	}), err
+	})
 }
 
 func (wrapper *toolNamesModel) Stream(ctx context.Context, input []*schema.Message, options ...model.Option) (*schema.StreamReader[*schema.Message], error) {
-	messages, opts, names := wrapper.prepare(input, options)
+	messages, opts, names, err := wrapper.prepare(input, options)
+	if err != nil {
+		return nil, err
+	}
 	output, err := wrapper.base.Stream(ctx, messages, opts...)
 	if err != nil {
 		return nil, err
 	}
-	return schema.StreamReaderWithConvert(output, func(message *schema.Message) (*schema.Message, error) {
-		return renameMessage(message, func(name string) string {
-			if original := names[name]; original != "" {
-				return original
-			}
-			return name
-		}), nil
+	if output == nil {
+		return nil, errors.New("ai: model returned an empty stream")
+	}
+	return schema.StreamReaderWithConvert(output, func(msg *schema.Message) (*schema.Message, error) {
+		return restoreMessage(msg, names), nil
 	}), nil
 }

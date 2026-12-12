@@ -1,29 +1,40 @@
 package core
 
-import "reflect"
+import (
+	"maps"
+	"reflect"
+)
 
 // CloneMap copies a Runa map.
 func CloneMap(input Map) Map {
-	if input == nil {
-		return nil
-	}
-	output := make(Map, len(input))
-	for key, value := range input {
-		output[key] = cloneAny(value)
-	}
-	return output
+	return cloneMap(input)
 }
 
-// CloneStringMap deep-copies a map[string]any whose nested maps use map[string]any.
+// CloneStringMap deep-copies a map[string]any with nested maps and slices.
 func CloneStringMap(input map[string]any) map[string]any {
+	return cloneMap(input)
+}
+
+func cloneMap[M ~map[string]any](input M) M {
 	if input == nil {
 		return nil
 	}
-	output := make(map[string]any, len(input))
+	out := make(M, len(input))
 	for key, value := range input {
-		output[key] = cloneAny(value)
+		out[key] = cloneAny(value)
 	}
-	return output
+	return out
+}
+
+func cloneMaps[M ~map[string]any](input []M) []M {
+	if input == nil {
+		return nil
+	}
+	out := make([]M, len(input))
+	for i, item := range input {
+		out[i] = cloneMap(item)
+	}
+	return out
 }
 
 func cloneAny(value any) any {
@@ -34,7 +45,16 @@ func cloneAny(value any) any {
 		return CloneMap(typed)
 	case map[string]any:
 		return CloneStringMap(typed)
+	case map[string]string:
+		return maps.Clone(typed)
+	case []map[string]any:
+		return cloneMaps(typed)
+	case []Map:
+		return cloneMaps(typed)
 	case []any:
+		if typed == nil {
+			return typed
+		}
 		items := make([]any, len(typed))
 		for i, item := range typed {
 			items[i] = cloneAny(item)
@@ -49,7 +69,7 @@ func cloneAny(value any) any {
 		if !reflected.IsValid() {
 			return value
 		}
-		if reflected.Kind() == reflect.Slice {
+		if reflected.Kind() == reflect.Slice && !reflected.IsNil() {
 			out := reflect.MakeSlice(reflected.Type(), reflected.Len(), reflected.Len())
 			reflect.Copy(out, reflected)
 			return out.Interface()

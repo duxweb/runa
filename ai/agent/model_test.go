@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 	"github.com/duxweb/runa/ai/tool"
 	einoschema "github.com/eino-contrib/jsonschema"
 )
@@ -23,5 +24,17 @@ func TestProviderToolAliasesAreValidStableAndCollisionChecked(t *testing.T) {
 	_, err := New(context.Background(), Config{Name: "test", Model: unusedModel{}, Tools: registry, Can: func(string) bool { return true }, ClientTools: []ClientTool{{Name: providerName(name), Description: "Collision", InputSchema: &einoschema.Schema{Type: "object"}}}})
 	if err == nil {
 		t.Fatal("provider tool name collision was accepted")
+	}
+}
+
+func TestDynamicToolAliasesAreValidatedBeforeModelCalls(t *testing.T) {
+	modelWrapper := &toolNamesModel{base: unusedModel{}}
+	const name = "orders.lookup"
+	tools := []*schema.ToolInfo{{Name: name}, {Name: providerName(name)}}
+	if _, err := modelWrapper.Stream(t.Context(), nil, model.WithTools(tools)); err == nil {
+		t.Fatal("ambiguous alias allowed")
+	}
+	if _, err := modelWrapper.Generate(t.Context(), nil, model.WithTools([]*schema.ToolInfo{nil})); err == nil {
+		t.Fatal("nil tool allowed")
 	}
 }

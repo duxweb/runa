@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -204,5 +205,85 @@ func TestWriteResponseHonorsContextCancelDuringMessageStream(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("WriteResponse stalled after context cancellation during message stream")
+	}
+}
+
+func TestStreamWriteFailureReleasesReaderWithoutAnotherChunk(t *testing.T) {
+	reader, writer := schema.Pipe[*schema.Message](0)
+	defer writer.Close()
+	go writer.Send(schema.AssistantMessage("first", nil), nil)
+	failed := errors.New("response closed")
+	_, _, _, err := writeMessageStream(t.Context(), func(any) error { return failed }, reader, schema.Assistant, "", "text", "reasoning", false, false)
+	if !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	closed := make(chan bool, 1)
+	go func() { closed <- writer.Send(schema.AssistantMessage("unused", nil), nil) }()
+	select {
+	case ok := <-closed:
+		if !ok {
+			t.Fatal("consumed another chunk after write failure")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("reader left open")
+	}
+}
+
+func TestStreamRoleFallbackDoesNotChangeSharedChunks(t *testing.T) {
+	chunk := &schema.Message{Content: "hello"}
+	stream := schema.StreamReaderFromArray([]*schema.Message{chunk})
+	_, _, msg, err := writeMessageStream(t.Context(), func(any) error { return nil }, stream, schema.Assistant, "", "text", "reasoning", false, false)
+	if err != nil || msg.Role != schema.Assistant || chunk.Role != "" {
+		t.Fatalf("fallback role=%q original role=%q err=%v", msg.Role, chunk.Role, err)
+	}
+}
+
+func TestPullEventsReleasesFailedEventStream(t *testing.T) {
+	iter, sender := adk.NewAsyncIteratorPair[*adk.AgentEvent]()
+	reader, writer := schema.Pipe[*schema.Message](0)
+	defer writer.Close()
+	failure := errors.New("upstream failed")
+	sender.Send(&adk.AgentEvent{Err: failure, Output: &adk.AgentOutput{MessageOutput: &adk.MessageVariant{IsStreaming: true, MessageStream: reader}}})
+	sender.Close()
+	next, stop := PullEvents(t.Context(), iter)
+	defer stop()
+	if _, err := next(); !errors.Is(err, failure) {
+		t.Fatalf("failure: %v", err)
+	}
+	if _, err := next(); err != io.EOF {
+		t.Fatalf("after failure: %v", err)
+	}
+	if !writer.Send(schema.UserMessage("late"), nil) {
+		t.Fatal("message stream was not released")
+	}
+}
+
+func TestCanceledPullDiscardsLateOutput(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	discarded := make(chan string, 1)
+	next, stop := pull(ctx, func() (string, error) {
+		close(started)
+		<-release
+		return "late", nil
+	}, nil, func(value string) { discarded <- value })
+	defer stop()
+	done := make(chan error, 1)
+	go func() { _, err := next(); done <- err }()
+	<-started
+	cancel()
+	err := <-done
+	close(release)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	select {
+	case v := <-discarded:
+		if v != "late" {
+			t.Fatal(v)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unconsumed stream was retained after cancellation")
 	}
 }
