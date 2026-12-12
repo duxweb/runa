@@ -4,6 +4,12 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ## [Unreleased]
 
+## v0.1.10 - 2026-12-12
+
+- Add bounded batch execution, a host-managed executor, renewable concurrency gates and bounded SSE parsing.
+- Propagate stream cancellation, fence queue reservations, confirm AMQP delivery and make Redis claims atomic.
+- Unify typed actions and permission metadata. Update database adapters to Oro v0.1.7.
+
 ## v0.1.8 - 2026-12-09
 
 ### Added
