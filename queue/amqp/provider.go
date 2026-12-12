@@ -1,6 +1,8 @@
 package amqp
 
 import (
+	"time"
+
 	"github.com/duxweb/runa/config"
 	runaprovider "github.com/duxweb/runa/provider"
 	"github.com/duxweb/runa/queue"
@@ -8,10 +10,11 @@ import (
 )
 
 const (
-	defaultDriverName = "amqp"
-	defaultSharedName = "default"
-	defaultConfigPath = "queue.amqp"
-	defaultAMQPURL    = "amqp://guest:guest@127.0.0.1:5672/"
+	defaultConfirmTimeout = 10 * time.Second
+	defaultDriverName     = "amqp"
+	defaultSharedName     = "default"
+	defaultConfigPath     = "queue.amqp"
+	defaultAMQPURL        = "amqp://guest:guest@127.0.0.1:5672/"
 )
 
 type provider struct {
@@ -64,14 +67,15 @@ func (provider *provider) resolve(ctx runaprovider.Context) options {
 }
 
 type amqpConfig struct {
-	URL      *string `toml:"url"`
-	Exchange *string `toml:"exchange"`
-	Prefix   *string `toml:"prefix"`
-	Prefetch *int    `toml:"prefetch"`
+	URL            *string        `toml:"url"`
+	Exchange       *string        `toml:"exchange"`
+	Prefix         *string        `toml:"prefix"`
+	Prefetch       *int           `toml:"prefetch"`
+	ConfirmTimeout *time.Duration `toml:"confirm_timeout"`
 }
 
 func defaultOptions() options {
-	return options{prefetch: 1, driverName: defaultDriverName, useName: defaultSharedName, url: defaultAMQPURL}
+	return options{prefetch: 1, confirmTimeout: defaultConfirmTimeout, driverName: defaultDriverName, useName: defaultSharedName, url: defaultAMQPURL}
 }
 
 func applyOptions(opts *options, items ...Option) {
@@ -91,6 +95,9 @@ func normalizeOptions(opts *options) {
 	}
 	if opts.url == "" {
 		opts.url = defaultAMQPURL
+	}
+	if opts.confirmTimeout <= 0 {
+		opts.confirmTimeout = defaultConfirmTimeout
 	}
 	if opts.prefetch <= 0 {
 		opts.prefetch = 1
@@ -115,6 +122,9 @@ func applyAMQPConfig(opts *options, item amqpConfig) {
 	}
 	if item.Prefix != nil {
 		opts.prefix = *item.Prefix
+	}
+	if item.ConfirmTimeout != nil {
+		opts.confirmTimeout = *item.ConfirmTimeout
 	}
 	if item.Prefetch != nil {
 		opts.prefetch = *item.Prefetch

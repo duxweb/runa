@@ -4,9 +4,9 @@ import (
 	"context"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 
 	"github.com/duxweb/runa/core"
+	"github.com/duxweb/runa/host"
 )
 
 const (
@@ -14,122 +14,71 @@ const (
 	defaultAsyncWorkers = 4
 )
 
-type asyncPool struct {
-	jobs    chan func() error
-	pending sync.WaitGroup
-	dropped atomic.Uint64
-}
+var (
+	asyncPoolMu sync.Mutex
+	defaultPool *host.Executor
+	dropped     uint64
+)
 
-func newAsyncPool(buffer int, workers int) *asyncPool {
+func newAsyncPool(buffer, workers int) *host.Executor {
 	if buffer <= 0 {
 		buffer = defaultAsyncBuffer
 	}
-	if workers <= 0 {
-		workers = defaultAsyncWorkers
+	pool, err := host.NewExecutor(host.ExecutorConfig{Name: "audit", Workers: workers, Capacity: buffer})
+	if err != nil {
+		panic(err)
 	}
-	pool := &asyncPool{
-		jobs: make(chan func() error, buffer),
-	}
-	for i := 0; i < workers; i++ {
-		go pool.worker()
+	if err := pool.Start(context.Background()); err != nil {
+		panic(err)
 	}
 	return pool
 }
 
-func (pool *asyncPool) worker() {
-	for job := range pool.jobs {
-		func() {
-			defer pool.pending.Done()
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					slog.Default().Error("audit: async writer panic", "panic", recovered)
-				}
-			}()
-			if err := job(); err != nil {
-				slog.Default().Warn("audit: async write failed", "error", err)
-			}
-		}()
+func getAsyncPool(buffer int) *host.Executor {
+	asyncPoolMu.Lock()
+	defer asyncPoolMu.Unlock()
+	if defaultPool == nil {
+		defaultPool = newAsyncPool(buffer, defaultAsyncWorkers)
 	}
+	return defaultPool
 }
 
-func (pool *asyncPool) enqueue(job func() error, entry Entry) bool {
-	pool.pending.Add(1)
-	select {
-	case pool.jobs <- job:
-		return true
-	default:
-		pool.pending.Done()
-		pool.dropped.Add(1)
-		slog.Default().Warn("audit: async buffer full, dropping audit entry", "action", entry.Action, "route", entry.Route)
-		return false
-	}
-}
-
-func (pool *asyncPool) drain(ctx context.Context) error {
-	done := make(chan struct{})
-	go func() {
-		pool.pending.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-var (
-	asyncPoolMu     sync.RWMutex
-	defaultPool     *asyncPool
-	defaultPoolOnce sync.Once
-)
-
-func getAsyncPool(buffer int) *asyncPool {
-	asyncPoolMu.RLock()
-	pool := defaultPool
-	asyncPoolMu.RUnlock()
-	if pool != nil {
-		return pool
-	}
-	defaultPoolOnce.Do(func() {
-		asyncPoolMu.Lock()
-		if defaultPool == nil {
-			defaultPool = newAsyncPool(buffer, defaultAsyncWorkers)
-		}
-		asyncPoolMu.Unlock()
-	})
-	asyncPoolMu.RLock()
-	pool = defaultPool
-	asyncPoolMu.RUnlock()
-	return pool
-}
-
-// Drain waits for all queued async audit writes to complete or until ctx is done.
-// It is invoked automatically by audit.Provider during runtime.App.Shutdown and may
-// also be called directly in standalone usage.
+// Drain waits for async audit writes without closing admission.
 func Drain(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	asyncPoolMu.RLock()
+	asyncPoolMu.Lock()
 	pool := defaultPool
-	asyncPoolMu.RUnlock()
+	asyncPoolMu.Unlock()
 	if pool == nil {
 		return nil
 	}
-	return pool.drain(ctx)
+	return pool.Flush(core.NormalizeContext(ctx))
 }
 
-// Dropped returns the number of async audit entries dropped because the buffer was full.
-func Dropped() uint64 {
-	asyncPoolMu.RLock()
+func stopAsyncPool(ctx context.Context) error {
+	asyncPoolMu.Lock()
 	pool := defaultPool
-	asyncPoolMu.RUnlock()
+	asyncPoolMu.Unlock()
 	if pool == nil {
-		return 0
+		return nil
 	}
-	return pool.dropped.Load()
+	err := pool.Stop(core.NormalizeContext(ctx))
+	asyncPoolMu.Lock()
+	if defaultPool == pool {
+		dropped += pool.Info().Rejected
+		defaultPool = nil
+	}
+	asyncPoolMu.Unlock()
+	return err
+}
+
+// Dropped returns the number of rejected async audit entries.
+func Dropped() uint64 {
+	asyncPoolMu.Lock()
+	defer asyncPoolMu.Unlock()
+	if defaultPool == nil {
+		return dropped
+	}
+	return dropped + defaultPool.Info().Rejected
 }
 
 // Record writes one manual audit entry.
@@ -153,11 +102,7 @@ func Write(ctx context.Context, config Config, entry Entry) error {
 	if writer == nil {
 		writer = NoopWriter()
 	}
-	base := context.Background()
-	if config.Mode == Sync || config.Strict {
-		base = ctx
-	}
-	call := func() error {
+	call := func(base context.Context) error {
 		writeCtx := base
 		cancel := func() {}
 		if config.WriteTimeout > 0 {
@@ -167,8 +112,10 @@ func Write(ctx context.Context, config Config, entry Entry) error {
 		return writer.Write(writeCtx, entry)
 	}
 	if config.Mode == Sync || config.Strict {
-		return call()
+		return call(core.NormalizeContext(ctx))
 	}
-	getAsyncPool(config.Buffer).enqueue(call, entry)
+	if !getAsyncPool(config.Buffer).TrySubmit(call) {
+		slog.Warn("audit: dropping async entry", "action", entry.Action, "route", entry.Route)
+	}
 	return nil
 }

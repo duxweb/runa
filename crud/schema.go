@@ -4,6 +4,7 @@ import (
 	"reflect"
 
 	"github.com/duxweb/runa/core"
+	crudfilter "github.com/duxweb/runa/crud/filter"
 	"github.com/duxweb/runa/route"
 	"github.com/duxweb/runa/validate"
 )
@@ -62,6 +63,11 @@ func (builder *Builder[Model, Query]) listInputFields(includeFormat bool) []vali
 		}
 		fields = append(fields, queryField(page), queryField(pageSize))
 	}
+	if len(builder.options.sortFields) > 0 {
+		sort := queryField("sort")
+		sort.Description = "Comma-separated allowed fields in priority order. Prefix a field with - for descending."
+		fields = append(fields, sort)
+	}
 	for _, field := range builder.options.sortFields {
 		if field.Name == "" {
 			continue
@@ -73,6 +79,9 @@ func (builder *Builder[Model, Query]) listInputFields(includeFormat bool) []vali
 			continue
 		}
 		fields = append(fields, queryField(filter.Name))
+		if filter.Operator == crudfilter.InOp || filter.Operator == crudfilter.BetweenOp {
+			fields = append(fields, queryField(filter.Name+"[]"))
+		}
 	}
 	if includeFormat {
 		fields = append(fields, validate.FieldSchema{Source: "query", Name: "format", Field: "format"})

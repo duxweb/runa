@@ -2,8 +2,8 @@ package redis
 
 import (
 	"context"
+	"crypto/rand"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/duxweb/runa/core"
@@ -15,7 +15,6 @@ type redisDriver struct {
 	client     *goredis.Client
 	options    rate.DriverOptions
 	ownsClient bool
-	seq        atomic.Uint64
 }
 
 // Driver creates a Redis-backed rate driver.
@@ -50,12 +49,12 @@ func (driver *redisDriver) Allow(ctx context.Context, rule rate.Rule, key string
 	now := time.Now()
 	redisKey := driver.key(key)
 	if rule.Algorithm == rate.AlgorithmSlidingWindow {
-		return driver.sliding(ctx, redisKey, rule, now)
+		return driver.sliding(ctx, redisKey, rule)
 	}
 	if rule.Algorithm == rate.AlgorithmFixedWindow {
 		return driver.fixed(ctx, redisKey, rule, now)
 	}
-	return driver.bucket(ctx, redisKey, rule, now)
+	return driver.bucket(ctx, redisKey, rule)
 }
 
 func (driver *redisDriver) Reset(ctx context.Context, _ rate.Rule, key string) error {
@@ -70,34 +69,34 @@ func (driver *redisDriver) Close(context.Context) error {
 }
 
 func (driver *redisDriver) fixed(ctx context.Context, key string, rule rate.Rule, now time.Time) (rate.Result, error) {
-	windowMS := rule.Window.Milliseconds()
+	windowMS := max(1, rule.Window.Milliseconds())
 	values, err := fixedScript.Run(ctx, driver.client, []string{key}, rule.Limit, windowMS, now.UnixMilli()).Slice()
 	if err != nil {
 		return rate.Result{}, err
 	}
-	return resultFromRedis(values, rule.Limit, now), nil
+	return resultFromRedis(values, rule.Limit), nil
 }
 
-func (driver *redisDriver) sliding(ctx context.Context, key string, rule rate.Rule, now time.Time) (rate.Result, error) {
-	windowMS := rule.Window.Milliseconds()
-	member := strconv.FormatInt(now.UnixNano(), 10) + ":" + strconv.FormatUint(driver.seq.Add(1), 10)
-	values, err := slidingScript.Run(ctx, driver.client, []string{key}, rule.Limit, windowMS, now.UnixMilli(), member).Slice()
+func (driver *redisDriver) sliding(ctx context.Context, key string, rule rate.Rule) (rate.Result, error) {
+	windowMS := max(1, rule.Window.Milliseconds())
+	member := rand.Text()
+	values, err := slidingScript.Run(ctx, driver.client, []string{key}, rule.Limit, windowMS, member).Slice()
 	if err != nil {
 		return rate.Result{}, err
 	}
-	return resultFromRedis(values, rule.Limit, now), nil
+	return resultFromRedis(values, rule.Limit), nil
 }
 
-func (driver *redisDriver) bucket(ctx context.Context, key string, rule rate.Rule, now time.Time) (rate.Result, error) {
-	windowMS := rule.Window.Milliseconds()
-	values, err := bucketScript.Run(ctx, driver.client, []string{key}, rule.Limit, rule.Burst, windowMS, now.UnixMilli()).Slice()
+func (driver *redisDriver) bucket(ctx context.Context, key string, rule rate.Rule) (rate.Result, error) {
+	windowMS := max(1, rule.Window.Milliseconds())
+	values, err := bucketScript.Run(ctx, driver.client, []string{key}, rule.Limit, rule.Burst, windowMS).Slice()
 	if err != nil {
 		return rate.Result{}, err
 	}
-	return resultFromRedis(values, rule.Limit, now), nil
+	return resultFromRedis(values, rule.Limit), nil
 }
 
-func resultFromRedis(values []any, limit int, now time.Time) rate.Result {
+func resultFromRedis(values []any, limit int) rate.Result {
 	allowed := toInt(values, 0) == 1
 	remaining := toInt(values, 1)
 	resetMS := int64(toInt(values, 2))
@@ -156,12 +155,18 @@ if allowed == 0 then retry = ttl end
 return {allowed, remaining, now + ttl, retry}
 `)
 
-var slidingScript = goredis.NewScript(`
+// Use one clock across instances. Application clocks can disagree or move
+// backwards, allowing a stale worker to consume or refill another's budget.
+const redisClock = `
+local clock = redis.call('TIME')
+local now = tonumber(clock[1])*1000 + math.floor(tonumber(clock[2])/1000)
+`
+
+var slidingScript = goredis.NewScript(redisClock + `
 local key = KEYS[1]
 local limit = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
-local now = tonumber(ARGV[3])
-local member = ARGV[4]
+local member = ARGV[3]
 redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
 local count = redis.call('ZCARD', key)
 local allowed = 0
@@ -182,17 +187,17 @@ if retry < 0 then retry = 0 end
 return {allowed, remaining, reset, retry}
 `)
 
-var bucketScript = goredis.NewScript(`
+var bucketScript = goredis.NewScript(redisClock + `
 local key = KEYS[1]
 local limit = tonumber(ARGV[1])
 local burst = tonumber(ARGV[2])
 local window = tonumber(ARGV[3])
-local now = tonumber(ARGV[4])
 local data = redis.call('HMGET', key, 'tokens', 'last')
 local tokens = tonumber(data[1])
 local last = tonumber(data[2])
 if tokens == nil then tokens = burst end
 if last == nil then last = now end
+now = math.max(now, last)
 local elapsed = now - last
 local refill = elapsed * limit / window
 tokens = tokens + refill
@@ -203,7 +208,7 @@ if tokens >= 1 then
   tokens = tokens - 1
 end
 redis.call('HMSET', key, 'tokens', tokens, 'last', now)
-redis.call('PEXPIRE', key, window)
+redis.call('PEXPIRE', key, math.max(window, math.ceil((burst - tokens) * window / limit)))
 local remaining = math.floor(tokens)
 local retry = 0
 if allowed == 0 then

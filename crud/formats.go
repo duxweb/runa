@@ -1,7 +1,6 @@
 package crud
 
 import (
-	"bytes"
 	"encoding/csv"
 	"fmt"
 	"io"
@@ -21,20 +20,33 @@ type ExportTable struct {
 // ExportEncoder writes an export table and returns bytes plus content type.
 type ExportEncoder func(table ExportTable) ([]byte, string, error)
 
+// ExportBatches visits transformed batches in order. Even an empty result
+// produces one batch containing the column headers.
+type ExportBatches func(visit func(ExportTable) error) error
+
+// StreamExportEncoder writes batches to a destination without buffering the table.
+type StreamExportEncoder func(io.Writer, ExportBatches) error
+
+type exportFormat struct {
+	contentType string
+	stream      StreamExportEncoder
+	legacy      ExportEncoder
+}
+
 // ImportDecoder reads import rows from a stream.
 type ImportDecoder func(reader io.Reader) ([]*ImportRow, error)
 
 var formatRegistry = struct {
 	sync.RWMutex
-	exporters map[string]ExportEncoder
+	exporters map[string]exportFormat
 	importers map[string]ImportDecoder
 }{
-	exporters: map[string]ExportEncoder{},
+	exporters: map[string]exportFormat{},
 	importers: map[string]ImportDecoder{},
 }
 
 func init() {
-	RegisterExportFormat("csv", encodeCSV)
+	RegisterStreamExportFormat("csv", "text/csv; charset=utf-8", streamCSV)
 	RegisterImportFormat("csv", decodeCSVRows)
 }
 
@@ -45,7 +57,19 @@ func RegisterExportFormat(name string, encoder ExportEncoder) {
 		return
 	}
 	formatRegistry.Lock()
-	formatRegistry.exporters[name] = encoder
+	formatRegistry.exporters[name] = exportFormat{legacy: encoder}
+	formatRegistry.Unlock()
+}
+
+// RegisterStreamExportFormat installs a streaming encoder. As with
+// RegisterExportFormat, the latest registration for a name takes precedence.
+func RegisterStreamExportFormat(name, contentType string, encoder StreamExportEncoder) {
+	name = normalizeFormat(name)
+	if name == "" || contentType == "" || encoder == nil {
+		return
+	}
+	formatRegistry.Lock()
+	formatRegistry.exporters[name] = exportFormat{contentType: contentType, stream: encoder}
 	formatRegistry.Unlock()
 }
 
@@ -68,7 +92,7 @@ func NewImportRow(index int, data core.Map) *ImportRow {
 	return &ImportRow{index: index, data: data}
 }
 
-func exportEncoder(name string) (ExportEncoder, bool) {
+func exportEncoder(name string) (exportFormat, bool) {
 	formatRegistry.RLock()
 	defer formatRegistry.RUnlock()
 	encoder, ok := formatRegistry.exporters[normalizeFormat(name)]
@@ -128,30 +152,37 @@ func formatAllowed(formats []string, name string) bool {
 	return false
 }
 
-func encodeCSV(table ExportTable) ([]byte, string, error) {
-	var buf bytes.Buffer
-	writer := csv.NewWriter(&buf)
-	headers := make([]string, 0, len(table.Headers))
-	for _, header := range table.Headers {
-		headers = append(headers, SafeExportText(header))
-	}
-	if err := writer.Write(headers); err != nil {
-		return nil, "", err
+func streamCSV(w io.Writer, batches ExportBatches) error {
+	writer := csv.NewWriter(w)
+	first := true
+	return batches(func(table ExportTable) error {
+		err := writeCSVBatch(writer, table, first)
+		first = false
+		return err
+	})
+}
+
+func writeCSVBatch(writer *csv.Writer, table ExportTable, first bool) error {
+	if first {
+		headers := make([]string, len(table.Headers))
+		for i, header := range table.Headers {
+			headers[i] = SafeExportText(header)
+		}
+		if err := writer.Write(headers); err != nil {
+			return err
+		}
 	}
 	for _, row := range table.Rows {
-		record := make([]string, 0, len(row))
-		for _, value := range row {
-			record = append(record, SafeExportText(value))
+		record := make([]string, len(row))
+		for i, value := range row {
+			record[i] = SafeExportText(value)
 		}
 		if err := writer.Write(record); err != nil {
-			return nil, "", err
+			return err
 		}
 	}
 	writer.Flush()
-	if err := writer.Error(); err != nil {
-		return nil, "", err
-	}
-	return buf.Bytes(), "text/csv; charset=utf-8", nil
+	return writer.Error()
 }
 
 func decodeCSVRows(reader io.Reader) ([]*ImportRow, error) {

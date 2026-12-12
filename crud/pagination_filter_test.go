@@ -16,7 +16,10 @@ import (
 func TestListDataFieldMatchesFrontendAndOpenAPISchema(t *testing.T) {
 	registry := route.New()
 	res := resource.New(registry.RouteGroup(), "/items").Name("items")
-	builder := New(res, &inspectStore{items: []*userModel{{ID: "1", Name: "one"}}}).ListDataField("data").Transform[userOutput](func(_ *Context[userModel], item *userModel) userOutput {
+	builder := New(res, &inspectStore{items: []*userModel{{ID: "1", Name: "one"}}}).ListDataField("data").Transform[userOutput](func(ctx *Context[userModel], item *userModel) userOutput {
+		if len(ctx.ListModels()) != 1 || ctx.ListModels()[0] != item {
+			t.Fatal("list models unavailable during transform")
+		}
 		return userOutput{ID: item.ID, Name: item.Name}
 	})
 	handler, err := registry.Build()
@@ -117,9 +120,9 @@ func TestCrudPageSortAndFilters(t *testing.T) {
 		t.Fatalf("page = %#v", store.page)
 	}
 	expectedSort := []SortOrder{
-		{Name: "id", Field: "id", Direction: "desc"},
 		{Name: "name", Field: "user_name", Direction: "asc"},
 		{Name: "status", Field: "status", Direction: "desc"},
+		{Name: "id", Field: "id", Direction: "desc"},
 	}
 	if !reflect.DeepEqual(store.sort, expectedSort) {
 		t.Fatalf("sort = %#v", store.sort)
@@ -222,7 +225,7 @@ func TestCrudScrollUsesDefaultLimitAndMax(t *testing.T) {
 	}
 }
 
-func TestCrudPageClampsDeepOffset(t *testing.T) {
+func TestCrudPageRejectsDeepOffset(t *testing.T) {
 	registry := route.New()
 	group := route.NewGroup(registry, "")
 	store := &inspectStore{items: []*userModel{{ID: "1", Name: "one"}}}
@@ -233,10 +236,17 @@ func TestCrudPageClampsDeepOffset(t *testing.T) {
 		return userOutput{ID: model.ID, Name: model.Name}
 	})
 
+	for _, page := range []string{"502", "4611686018427387905", "9223372036854775807", "999999999999999999999999999999999999"} {
+		response := httptest.NewRecorder()
+		registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/deep?page="+page+"&page_size=20", nil))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("page %s: status=%d body=%q", page, response.Code, response.Body.String())
+		}
+	}
 	response := httptest.NewRecorder()
-	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/deep?page=999999&page_size=20", nil))
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/deep?page=501&page_size=20", nil))
 	if response.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%q", response.Code, response.Body.String())
+		t.Fatal(response.Body.String())
 	}
 	if store.page.Offset != 10000 || store.page.Page != 501 {
 		t.Fatalf("page = %#v", store.page)

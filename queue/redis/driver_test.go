@@ -49,7 +49,7 @@ func TestRedisDriverLifecycle(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].Attempt != 2 || items[0].LastError != "retry" {
 		t.Fatalf("retry reserve = %#v err=%v", items, err)
 	}
-	if err := driver.Fail(ctx, "jobs", id, "failed"); err != nil {
+	if err := driver.Fail(items[0].ReservationContext(ctx), "jobs", id, "failed"); err != nil {
 		t.Fatalf("fail: %v", err)
 	}
 	failed, _ := driver.Count(ctx, "jobs", queue.StateFailed)
@@ -316,6 +316,15 @@ func TestRedisReserveRequeuesExpiredAndIncrementsAttempt(t *testing.T) {
 	if second[0].ID != id || second[0].Attempt != 2 {
 		t.Fatalf("second item = %#v", second[0])
 	}
+	stale := first[0].ReservationContext(ctx)
+	for _, err := range []error{driver.Ack(stale, "jobs", id), driver.Fail(stale, "jobs", id, "error"), driver.Renew(stale, "jobs", id, time.Second), driver.Release(stale, "jobs", id, 0, "retry"), driver.Ack(ctx, "jobs", id)} {
+		if err != queue.ErrStaleReservation {
+			t.Fatalf("stale reservation: %v", err)
+		}
+	}
+	if err := driver.Ack(second[0].ReservationContext(ctx), "jobs", id); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRedisReserveRemovesOrphanIDs(t *testing.T) {
@@ -457,11 +466,12 @@ func TestRedisJobBodyIsHashAndStableAcrossStateTransitions(t *testing.T) {
 	}
 	assertRedisBodyUnchanged(t, client, key, body)
 	time.Sleep(2 * time.Millisecond)
-	if _, err := driver.Reserve(ctx, "jobs", 1, time.Second); err != nil {
+	retry, err := driver.Reserve(ctx, "jobs", 1, time.Second)
+	if err != nil || len(retry) != 1 {
 		t.Fatalf("reserve retry: %v", err)
 	}
 	assertRedisBodyUnchanged(t, client, key, body)
-	if err := driver.Fail(ctx, "jobs", id, "failed"); err != nil {
+	if err := driver.Fail(retry[0].ReservationContext(ctx), "jobs", id, "failed"); err != nil {
 		t.Fatalf("fail: %v", err)
 	}
 	assertRedisBodyUnchanged(t, client, key, body)

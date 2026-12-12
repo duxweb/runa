@@ -1,19 +1,24 @@
 package amqp
 
-import amqp091 "github.com/rabbitmq/amqp091-go"
+import (
+	"time"
+
+	amqp091 "github.com/rabbitmq/amqp091-go"
+)
 
 // Option configures AMQP queue driver.
 type Option func(*options)
 
 type options struct {
-	exchange   string
-	prefix     string
-	prefetch   int
-	driverName string
-	configPath string
-	useName    string
-	conn       *amqp091.Connection
-	url        string
+	exchange       string
+	prefix         string
+	prefetch       int
+	confirmTimeout time.Duration
+	driverName     string
+	configPath     string
+	useName        string
+	conn           *amqp091.Connection
+	url            string
 }
 
 // Conn uses an existing AMQP connection. The driver will not close injected connections.
@@ -35,6 +40,12 @@ func Prefix(value string) Option {
 // Prefetch sets the AMQP channel prefetch count for consumers.
 func Prefetch(value int) Option {
 	return func(options *options) { options.prefetch = value }
+}
+
+// ConfirmTimeout bounds waiting for the publisher channel and broker confirmation.
+// The default is ten seconds. An earlier context deadline takes precedence.
+func ConfirmTimeout(value time.Duration) Option {
+	return func(options *options) { options.confirmTimeout = value }
 }
 
 // Config sets the feature-specific config path. Defaults to queue.amqp.

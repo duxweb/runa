@@ -3,9 +3,9 @@ package redis
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -49,6 +49,28 @@ const (
 	jobFieldUpdatedAt      = "updated_at"
 )
 
+// Publish the unique key only together with the job body and pending index.
+// Validate the index before writing: Redis scripts do not roll back runtime errors.
+var pushScript = goredis.NewScript(`
+if KEYS[3] then
+	local existing=redis.call('GET',KEYS[3])
+	if existing then return existing end
+end
+if redis.call('EXISTS',KEYS[1]) == 1 or redis.call('ZSCORE',KEYS[2],ARGV[1]) then
+	return redis.error_reply('queue job ID already exists')
+end
+redis.call('HSET',KEYS[1],unpack(ARGV,4))
+redis.call('ZADD',KEYS[2],ARGV[2],ARGV[1])
+if KEYS[3] then
+	if tonumber(ARGV[3]) > 0 then
+		redis.call('SET',KEYS[3],ARGV[1],'PX',ARGV[3])
+	else
+		redis.call('SET',KEYS[3],ARGV[1])
+	end
+end
+return ARGV[1]
+`)
+
 var reserveScript = goredis.NewScript(`
 local expired = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'LIMIT', 0, tonumber(ARGV[4]))
 for _, id in ipairs(expired) do
@@ -65,7 +87,11 @@ for _, id in ipairs(ids) do
 		if vals[1] then
 			redis.call('ZADD', KEYS[2], ARGV[3], id)
 			local attempt = redis.call('HINCRBY', jobkey, 'attempt', 1)
-			redis.call('HSET', jobkey, 'reserved_until', ARGV[3], 'updated_at', ARGV[1])
+			redis.call('HSET', jobkey, 'reserved_until', ARGV[3], 'updated_at', ARGV[1], 'reservation_token', ARGV[6] .. ':' .. id)
+			if vals[5] == 'until-start' and vals[4] and vals[4] ~= '' then
+				local ukey = ARGV[7] .. vals[2] .. ':' .. vals[3] .. ':' .. vals[4]
+				if redis.call('GET',ukey) == id then redis.call('DEL',ukey) end
+			end
 			table.insert(result, id)
 			table.insert(result, vals[1])
 			table.insert(result, tostring(attempt))
@@ -81,7 +107,20 @@ end
 return result
 `)
 
-var ackScript = goredis.NewScript(`
+// The last argument is a claim token. Reject stale deliveries atomically
+// with the state transition, including when the ID is pending again.
+const checkReservationLua = `
+local function owns(reserved, now)
+    local expires = redis.call('ZSCORE', reserved, ARGV[1])
+    if not expires then return false end
+    local token = ARGV[#ARGV]
+    if token == '' then return redis.call('HGET', KEYS[1], 'attempt') == '1' end
+    return tonumber(expires)>tonumber(now) and redis.call('HGET', KEYS[1], 'reservation_token') == token
+end
+`
+
+var ackScript = goredis.NewScript(checkReservationLua + `
+if ARGV[3] == 'ack' and not owns(KEYS[3], ARGV[4]) then return 0 end
 local vals = redis.call('HMGET', KEYS[1], 'queue', 'name', 'unique')
 local queue = vals[1] or ''
 local name = vals[2] or ''
@@ -99,7 +138,8 @@ end
 return 1
 `)
 
-var releaseScript = goredis.NewScript(`
+var releaseScript = goredis.NewScript(checkReservationLua + `
+if not owns(KEYS[2], ARGV[4]) then return 0 end
 if not redis.call('HGET', KEYS[1], 'body') then
 	return 0
 end
@@ -109,7 +149,8 @@ redis.call('ZADD', KEYS[3], ARGV[2], ARGV[1])
 return 1
 `)
 
-var failScript = goredis.NewScript(`
+var failScript = goredis.NewScript(checkReservationLua + `
+if not owns(KEYS[2], ARGV[3]) then return 0 end
 if not redis.call('HGET', KEYS[1], 'body') then
 	return 0
 end
@@ -141,54 +182,28 @@ func (driver *driver) Push(ctx context.Context, queueName string, job *queue.Job
 	if driver.client == nil {
 		return "", fmt.Errorf("redis queue client is nil")
 	}
-	if job == nil {
-		return "", fmt.Errorf("job is required")
-	}
-	item := clone(job)
-	item.Queue = queueName
-	now := driver.options.now()
-	if item.ID == "" {
-		suffix, err := randomHex(8)
-		if err != nil {
-			return "", err
-		}
-		item.ID = fmt.Sprintf("redis-%d-%s", now.UnixNano(), suffix)
-	}
-	if item.CreatedAt.IsZero() {
-		item.CreatedAt = now
-	}
-	if item.RunAt.IsZero() {
-		item.RunAt = now
-	}
-	item.UpdatedAt = now
-	item.UniqueStrategy = queueUniqueStrategy(item.Unique, item.UniqueStrategy)
-	unique := driver.uniqueKey(queueName, item.Name, item.Unique)
-	if unique != "" {
-		ok, err := driver.client.SetNX(ctx, unique, item.ID, uniqueTTL(item.UniqueTTL)).Result()
-		if err != nil {
-			return "", err
-		}
-		if !ok {
-			return driver.client.Get(ctx, unique).Result()
-		}
+	item, err := job.ForPush(queueName, "redis", driver.options.now())
+	if err != nil {
+		return "", err
 	}
 	fields, err := jobHashFields(item)
 	if err != nil {
-		if unique != "" {
-			_ = driver.deleteUniqueNow(ctx, unique, item.ID)
-		}
 		return "", err
 	}
-	pipe := driver.client.TxPipeline()
-	pipe.HSet(ctx, driver.jobKey(item.ID), fields)
-	pipe.ZAdd(ctx, driver.stateKey(queueName, queue.StatePending), goredis.Z{Score: score(item.RunAt), Member: item.ID})
-	if _, err := pipe.Exec(ctx); err != nil {
-		if unique != "" {
-			_ = driver.deleteUniqueNow(ctx, unique, item.ID)
-		}
-		return "", err
+	keys := []string{driver.jobKey(item.ID), driver.stateKey(queueName, queue.StatePending)}
+	if unique := driver.uniqueKey(queueName, item.Name, item.Unique); unique != "" {
+		keys = append(keys, unique)
 	}
-	return item.ID, nil
+	ttl := int64(0)
+	if item.UniqueTTL > 0 {
+		ttl = max(1, item.UniqueTTL.Milliseconds())
+	}
+	args := make([]any, 0, 3+len(fields)*2)
+	args = append(args, item.ID, scoreString(item.RunAt), ttl)
+	for name, value := range fields {
+		args = append(args, name, value)
+	}
+	return pushScript.Run(ctx, driver.client, keys, args...).Text()
 }
 
 func (driver *driver) Reserve(ctx context.Context, queueName string, limit int, lease time.Duration) ([]*queue.JobMessage, error) {
@@ -205,6 +220,7 @@ func (driver *driver) Reserve(ctx context.Context, queueName string, limit int, 
 	reservedUntil := now.Add(lease)
 	pendingKey := driver.stateKey(queueName, queue.StatePending)
 	reservedKey := driver.stateKey(queueName, queue.StateReserved)
+	token := rand.Text()
 	raw, err := reserveScript.Run(ctx, driver.client,
 		[]string{
 			pendingKey,
@@ -214,7 +230,7 @@ func (driver *driver) Reserve(ctx context.Context, queueName string, limit int, 
 		limit,
 		scoreString(reservedUntil),
 		requeueLimit,
-		driver.jobKeyPrefix(),
+		driver.jobKeyPrefix(), token, driver.uniqueKeyPrefix(),
 	).Result()
 	if err != nil {
 		return nil, err
@@ -238,10 +254,7 @@ func (driver *driver) Reserve(ctx context.Context, queueName string, limit int, 
 			commands++
 			continue
 		}
-		if driver.shouldDeleteUniqueUntilStart(item) {
-			driver.deleteUnique(pipe, ctx, driver.uniqueKey(item.Queue, item.Name, item.Unique), item.ID)
-			commands++
-		}
+		item.ReservationToken = token + ":" + record.id
 		items = append(items, item)
 	}
 	if len(missing) > 0 {
@@ -259,7 +272,11 @@ func (driver *driver) Reserve(ctx context.Context, queueName string, limit int, 
 }
 
 func (driver *driver) Ack(ctx context.Context, queueName string, id string) error {
-	return ackScript.Run(ctx, driver.client,
+	return driver.remove(ctx, queueName, id, "ack")
+}
+
+func (driver *driver) remove(ctx context.Context, queueName, id, mode string) error {
+	result, err := ackScript.Run(ctx, driver.client,
 		[]string{
 			driver.jobKey(id),
 			driver.stateKey(queueName, queue.StatePending),
@@ -267,8 +284,12 @@ func (driver *driver) Ack(ctx context.Context, queueName string, id string) erro
 			driver.stateKey(queueName, queue.StateFailed),
 		},
 		id,
-		driver.uniqueKeyPrefix(),
-	).Err()
+		driver.uniqueKeyPrefix(), mode, scoreString(driver.options.now()), queue.ReservationToken(ctx),
+	).Int()
+	if err == nil && result == 0 {
+		return queue.ErrStaleReservation
+	}
+	return err
 }
 
 func (driver *driver) Release(ctx context.Context, queueName string, id string, delay time.Duration, reason string) error {
@@ -283,13 +304,13 @@ func (driver *driver) Release(ctx context.Context, queueName string, id string, 
 		id,
 		scoreString(runAt),
 		reason,
-		scoreString(now),
+		scoreString(now), queue.ReservationToken(ctx),
 	).Int()
 	if err != nil {
 		return err
 	}
 	if result == 0 {
-		return goredis.Nil
+		return queue.ErrStaleReservation
 	}
 	return nil
 }
@@ -305,30 +326,39 @@ func (driver *driver) Fail(ctx context.Context, queueName string, id string, rea
 		id,
 		reason,
 		scoreString(now),
-		driver.uniqueKeyPrefix(),
+		driver.uniqueKeyPrefix(), queue.ReservationToken(ctx),
 	).Int()
 	if err != nil {
 		return err
 	}
 	if result == 0 {
-		return goredis.Nil
+		return queue.ErrStaleReservation
 	}
 	return nil
 }
+
+var renewScript = goredis.NewScript(checkReservationLua + `
+if not redis.call('ZSCORE', KEYS[2], ARGV[1]) and ARGV[4] == '' then return 1 end
+if not owns(KEYS[2], ARGV[3]) then return 0 end
+redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
+redis.call('HSET', KEYS[1], 'reserved_until', ARGV[2], 'updated_at', ARGV[3])
+return 1
+`)
 
 func (driver *driver) Renew(ctx context.Context, queueName string, id string, lease time.Duration) error {
 	if lease <= 0 {
 		lease = queue.DefaultLease
 	}
 	now := driver.options.now()
-	return driver.client.ZAddArgs(ctx, driver.stateKey(queueName, queue.StateReserved), goredis.ZAddArgs{
-		XX:      true,
-		Members: []goredis.Z{{Score: score(now.Add(lease)), Member: id}},
-	}).Err()
+	result, err := renewScript.Run(ctx, driver.client, []string{driver.jobKey(id), driver.stateKey(queueName, queue.StateReserved)}, id, scoreString(now.Add(lease)), scoreString(now), queue.ReservationToken(ctx)).Int()
+	if err == nil && result == 0 {
+		return queue.ErrStaleReservation
+	}
+	return err
 }
 
 func (driver *driver) Delete(ctx context.Context, queueName string, id string) error {
-	return driver.Ack(ctx, queueName, id)
+	return driver.remove(ctx, queueName, id, "delete")
 }
 
 func (driver *driver) Purge(ctx context.Context, queueName string, state queue.JobState, olderThan time.Time) (int64, error) {
@@ -406,6 +436,9 @@ func (driver *driver) List(ctx context.Context, queueName string, query queue.Jo
 	}
 	offset, count := int64(0), int64(query.Limit)
 	if query.Page > 1 && query.Limit > 0 {
+		if query.Page-1 > math.MaxInt/query.Limit {
+			return nil, nil
+		}
 		offset = int64((query.Page - 1) * query.Limit)
 	}
 	rangeBy := &goredis.ZRangeBy{Min: min, Max: max, Offset: offset}
@@ -558,51 +591,12 @@ func (driver *driver) deleteUnique(pipe goredis.Pipeliner, ctx context.Context, 
 	pipe.Eval(ctx, deleteUniqueLua, []string{key}, id)
 }
 
-func (driver *driver) deleteUniqueNow(ctx context.Context, key string, id string) error {
-	if key == "" || id == "" {
-		return nil
-	}
-	return driver.client.Eval(ctx, deleteUniqueLua, []string{key}, id).Err()
-}
-
-func (driver *driver) shouldDeleteUniqueUntilStart(item *queue.JobMessage) bool {
-	return item != nil && item.UniqueStrategy == string(queue.UniqueStrategyUntilStart)
-}
-
-func queueUniqueStrategy(unique string, strategy string) string {
-	if unique == "" {
-		return ""
-	}
-	if strategy == string(queue.UniqueStrategyUntilStart) {
-		return string(queue.UniqueStrategyUntilStart)
-	}
-	return string(queue.UniqueStrategyUntilDone)
-}
-
-func uniqueTTL(ttl time.Duration) time.Duration {
-	if ttl <= 0 {
-		return 0
-	}
-	return ttl
-}
-
 func anySlice(values []string) []any {
 	items := make([]any, len(values))
 	for index, value := range values {
 		items[index] = value
 	}
 	return items
-}
-
-func randomHex(byteCount int) (string, error) {
-	if byteCount <= 0 {
-		byteCount = 8
-	}
-	body := make([]byte, byteCount)
-	if _, err := rand.Read(body); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(body), nil
 }
 
 type reserveRecord struct {
@@ -801,19 +795,4 @@ func score(value time.Time) float64 {
 
 func scoreString(value time.Time) string {
 	return fmt.Sprintf("%d", value.UnixMilli())
-}
-
-func clone(input *queue.JobMessage) *queue.JobMessage {
-	if input == nil {
-		return nil
-	}
-	output := *input
-	output.Payload = append([]byte(nil), input.Payload...)
-	if input.Meta != nil {
-		output.Meta = make(map[string]any, len(input.Meta))
-		for key, value := range input.Meta {
-			output.Meta[key] = value
-		}
-	}
-	return &output
 }

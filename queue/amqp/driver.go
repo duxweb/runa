@@ -2,7 +2,9 @@ package amqp
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -14,7 +16,7 @@ import (
 
 var ErrUnsupported = queue.ErrUnsupported
 
-// New creates an AMQP queue driver.
+// Driver creates an AMQP queue driver.
 //
 // AMQP is intentionally kept in a subpackage so the core queue package does not
 // depend on RabbitMQ-specific APIs.
@@ -22,69 +24,32 @@ func Driver(conn *amqp091.Connection, items ...Option) queue.Driver {
 	opts := defaultOptions()
 	applyOptions(&opts, items...)
 	normalizeOptions(&opts)
-	return &driver{conn: conn, options: opts, reserved: make(map[string]reserved), consumers: make(map[string]consumer)}
+	return newDriver(conn, opts, false)
 }
 
 func newDriver(conn *amqp091.Connection, opts options, ownsConn bool) queue.Driver {
-	return &driver{conn: conn, options: opts, ownsConn: ownsConn, reserved: make(map[string]reserved), consumers: make(map[string]consumer)}
+	return &driver{
+		conn: conn, options: opts, ownsConn: ownsConn,
+		reserved: make(map[string]reserved), consumers: make(map[string]consumer),
+		publishSlot: make(chan struct{}, 1), closing: make(chan struct{}), closed: make(chan struct{}),
+	}
 }
 
 type driver struct {
-	conn      *amqp091.Connection
-	options   options
-	ownsConn  bool
-	mu        sync.Mutex
-	reserved  map[string]reserved
-	consumers map[string]consumer
-	publishMu sync.Mutex
-	publish   *amqp091.Channel
+	conn            *amqp091.Connection
+	options         options
+	ownsConn        bool
+	mu              sync.Mutex
+	reserved        map[string]reserved
+	consumers       map[string]consumer
+	publishSlot     chan struct{}
+	publisher       *publisher
+	closing, closed chan struct{}
+	closeOnce       sync.Once
+	closeErr        error
 }
 
 func (driver *driver) Name() string { return driver.options.driverName }
-
-func (driver *driver) Push(ctx context.Context, queueName string, job *queue.JobMessage) (string, error) {
-	if driver.conn == nil {
-		return "", fmt.Errorf("amqp connection is nil")
-	}
-	if job == nil {
-		return "", fmt.Errorf("job is required")
-	}
-	if job.ID == "" {
-		job.ID = fmt.Sprintf("amqp-%d", core.Now().UnixNano())
-	}
-	driver.publishMu.Lock()
-	defer driver.publishMu.Unlock()
-	ch, err := driver.publishChannel()
-	if err != nil {
-		return "", err
-	}
-	name := driver.queueName(queueName)
-	if _, err := ch.QueueDeclare(name, true, false, false, false, nil); err != nil {
-		driver.resetPublish(ch)
-		return "", err
-	}
-	body, err := json.Marshal(job)
-	if err != nil {
-		return "", err
-	}
-	publish := amqp091.Publishing{
-		ContentType:  "application/json",
-		DeliveryMode: amqp091.Persistent,
-		MessageId:    job.ID,
-		Timestamp:    core.Now(),
-		Body:         body,
-	}
-	if driver.options.exchange == "" {
-		err = ch.PublishWithContext(ctx, "", name, false, false, publish)
-	} else {
-		err = ch.PublishWithContext(ctx, driver.options.exchange, name, false, false, publish)
-	}
-	if err != nil {
-		driver.resetPublish(ch)
-		return "", err
-	}
-	return job.ID, nil
-}
 
 func (driver *driver) Reserve(ctx context.Context, queueName string, limit int, lease time.Duration) ([]*queue.JobMessage, error) {
 	if limit <= 0 {
@@ -101,11 +66,19 @@ func (driver *driver) Reserve(ctx context.Context, queueName string, limit int, 
 		select {
 		case delivery, ok := <-consumer.deliveries:
 			if !ok {
-				return items, nil
+				driver.mu.Lock()
+				if driver.consumers[queueName].channel == consumer.channel {
+					delete(driver.consumers, queueName)
+				}
+				driver.mu.Unlock()
+				_ = consumer.channel.Close()
+				return items, amqp091.ErrClosed
 			}
 			var item queue.JobMessage
 			if err := json.Unmarshal(delivery.Body, &item); err != nil {
-				_ = delivery.Nack(false, false)
+				if err := delivery.Nack(false, false); err != nil {
+					return items, err
+				}
 				continue
 			}
 			if item.ID == "" {
@@ -115,40 +88,51 @@ func (driver *driver) Reserve(ctx context.Context, queueName string, limit int, 
 				item.ID = fmt.Sprintf("amqp-%d", core.Now().UnixNano())
 			}
 			if item.RunAt.After(core.Now()) {
-				_ = delivery.Nack(false, true)
-				continue
+				// Avoid repeatedly requeueing the same future job in a tight loop.
+				if err := delivery.Nack(false, true); err != nil {
+					return items, err
+				}
+				return items, nil
 			}
 			item.Queue = queueName
 			item.Attempt++
+			item.ReservationToken = rand.Text()
 			if lease > 0 {
 				item.ReservedUntil = core.Now().Add(lease)
 			}
 			driver.mu.Lock()
-			driver.reserved[item.ID] = reserved{queue: queueName, delivery: delivery, message: &item}
+			snapshot := item
+			driver.reserved[item.ReservationToken] = reserved{queue: queueName, delivery: delivery, message: &snapshot}
 			driver.mu.Unlock()
 			items = append(items, &item)
 		case <-timer.C:
 			return items, nil
 		case <-ctx.Done():
-			return items, ctx.Err()
+			if len(items) > 0 {
+				return items, nil
+			}
+			return nil, ctx.Err()
 		}
 	}
 	return items, nil
 }
 
 func (driver *driver) Ack(ctx context.Context, queueName string, id string) error {
-	item, ok := driver.takeReserved(id)
-	if !ok {
-		return fmt.Errorf("job %s is not reserved", id)
-	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	item, ok := driver.takeReserved(ctx, queueName, id)
+	if !ok {
+		return fmt.Errorf("job %s is not reserved", id)
 	}
 	return item.delivery.Ack(false)
 }
 
 func (driver *driver) Release(ctx context.Context, queueName string, id string, delay time.Duration, reason string) error {
-	item, ok := driver.takeReserved(id)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	item, ok := driver.takeReserved(ctx, queueName, id)
 	if !ok {
 		return fmt.Errorf("job %s is not reserved", id)
 	}
@@ -157,23 +141,27 @@ func (driver *driver) Release(ctx context.Context, queueName string, id string, 
 	message.LastError = reason
 	message.ReservedUntil = time.Time{}
 	message.UpdatedAt = core.Now()
-	if err := item.delivery.Ack(false); err != nil {
-		return err
-	}
-	_, err := driver.Push(ctx, queueName, message)
-	return err
-}
-
-func (driver *driver) Fail(ctx context.Context, queueName string, id string, reason string) error {
-	item, ok := driver.takeReserved(id)
-	if !ok {
-		return fmt.Errorf("job %s is not reserved", id)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
+	// Keep the original delivery available if the retry cannot be published.
+	if _, err := driver.Push(ctx, queueName, message); err != nil {
+		return errors.Join(err, item.delivery.Nack(false, true))
 	}
 	return item.delivery.Ack(false)
 }
+
+func (driver *driver) Fail(ctx context.Context, queueName string, id string, reason string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	item, ok := driver.takeReserved(ctx, queueName, id)
+	if !ok {
+		return fmt.Errorf("job %s is not reserved", id)
+	}
+	// Let the broker's dead-letter policy handle terminal failures.
+	return item.delivery.Nack(false, false)
+}
+
+// AMQP holds a delivery until acknowledgment or channel shutdown.
+func (driver *driver) RequiresLeaseRenewal() bool { return false }
 
 func (driver *driver) Renew(context.Context, string, string, time.Duration) error {
 	return ErrUnsupported
@@ -195,32 +183,52 @@ func (driver *driver) List(context.Context, string, queue.JobQuery) ([]*queue.Jo
 	return nil, ErrUnsupported
 }
 
-func (driver *driver) Close(context.Context) error {
-	driver.publishMu.Lock()
+func (driver *driver) Close(ctx context.Context) error {
+	ctx = core.NormalizeContext(ctx)
+	driver.closeOnce.Do(func() {
+		close(driver.closing)
+		go func() {
+			defer close(driver.closed)
+			driver.closeErr = driver.shutdown()
+		}()
+	})
+	select {
+	case <-driver.closed:
+		return driver.closeErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (driver *driver) shutdown() error {
+	if driver.ownsConn && driver.conn != nil {
+		return driver.conn.CloseDeadline(time.Now().Add(driver.options.confirmTimeout))
+	}
+	// Injected connections remain open. Close only this driver's channels.
 	driver.mu.Lock()
-	publish := driver.publish
-	driver.publish = nil
-	consumers := make([]consumer, 0, len(driver.consumers))
-	for _, item := range driver.consumers {
-		consumers = append(consumers, item)
-	}
-	driver.consumers = make(map[string]consumer)
+	consumers := driver.consumers
+	driver.consumers = nil
 	driver.mu.Unlock()
-	if publish != nil {
-		_ = publish.Close()
-	}
-	driver.publishMu.Unlock()
+	var err error
 	for _, item := range consumers {
-		_ = item.channel.Close()
+		err = errors.Join(err, item.channel.Close())
 	}
-	if driver.conn == nil || !driver.ownsConn {
-		return nil
+	driver.publishSlot <- struct{}{}
+	defer func() { <-driver.publishSlot }()
+	if driver.publisher != nil {
+		err = errors.Join(err, driver.publisher.channel.Close())
 	}
-	return driver.conn.Close()
+	return err
 }
 
 func (driver *driver) consumer(queueName string) (consumer, error) {
 	driver.mu.Lock()
+	select {
+	case <-driver.closing:
+		driver.mu.Unlock()
+		return consumer{}, amqp091.ErrClosed
+	default:
+	}
 	if item, ok := driver.consumers[queueName]; ok {
 		driver.mu.Unlock()
 		return item, nil
@@ -257,42 +265,27 @@ func (driver *driver) consumer(queueName string) (consumer, error) {
 	return item, nil
 }
 
-func (driver *driver) publishChannel() (*amqp091.Channel, error) {
+func (driver *driver) takeReserved(ctx context.Context, queueName, id string) (reserved, bool) {
 	driver.mu.Lock()
 	defer driver.mu.Unlock()
-	if driver.publish != nil {
-		return driver.publish, nil
+	token := queue.ReservationToken(ctx)
+	if token == "" {
+		// A bare ID cannot identify a redelivery or two concurrent deliveries.
+		for key, item := range driver.reserved {
+			if item.queue == queueName && item.message.ID == id {
+				if token != "" || item.delivery.Redelivered || item.message.Attempt != 1 {
+					return reserved{}, false
+				}
+				token = key
+			}
+		}
 	}
-	if driver.conn == nil {
-		return nil, fmt.Errorf("amqp connection is nil")
+	item, ok := driver.reserved[token]
+	if !ok || item.queue != queueName || item.message.ID != id {
+		return reserved{}, false
 	}
-	ch, err := driver.conn.Channel()
-	if err != nil {
-		return nil, err
-	}
-	driver.publish = ch
-	return ch, nil
-}
-
-func (driver *driver) resetPublish(ch *amqp091.Channel) {
-	driver.mu.Lock()
-	if driver.publish == ch {
-		driver.publish = nil
-	}
-	driver.mu.Unlock()
-	if ch != nil {
-		_ = ch.Close()
-	}
-}
-
-func (driver *driver) takeReserved(id string) (reserved, bool) {
-	driver.mu.Lock()
-	defer driver.mu.Unlock()
-	item, ok := driver.reserved[id]
-	if ok {
-		delete(driver.reserved, id)
-	}
-	return item, ok
+	delete(driver.reserved, token)
+	return item, true
 }
 
 func (driver *driver) queueName(name string) string {

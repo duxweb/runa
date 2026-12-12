@@ -1,6 +1,8 @@
 package crud
 
 import (
+	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/duxweb/runa/core"
@@ -21,6 +23,8 @@ type Context[Model any] struct {
 	filtered   bool
 	dirty      []string
 	filters    []filter.Value
+	listModels []*Model
+	page       core.PageRequest
 }
 
 func newContext[Model any](ctx *route.Context, action Action, options builderOptions) *Context[Model] {
@@ -99,7 +103,18 @@ func (c *Context[Model]) Pagination() PaginationMode { return c.options.paginati
 
 // Page returns current page request.
 func (c *Context[Model]) Page() core.PageRequest {
-	page := c.Query[int](c.options.pageFields.Page, 1)
+	result, _ := c.checkedPage()
+	return result
+}
+
+func (c *Context[Model]) checkedPage() (core.PageRequest, error) {
+	if c.page.Limit > 0 {
+		return c.page, nil
+	}
+	page, err := strconv.Atoi(c.Query[string](c.options.pageFields.Page))
+	if err != nil && page > 0 {
+		return core.PageRequest{}, c.Error(http.StatusBadRequest, "Page is too large. Use cursor pagination.")
+	}
 	if page <= 0 {
 		page = 1
 	}
@@ -110,16 +125,16 @@ func (c *Context[Model]) Page() core.PageRequest {
 	if c.options.pageMax > 0 && size > c.options.pageMax {
 		size = c.options.pageMax
 	}
-	offset := (page - 1) * size
+
 	maxOffset := c.options.pageOffsetMax
 	if maxOffset <= 0 {
 		maxOffset = 10000
 	}
-	if offset > maxOffset {
-		page = maxOffset/size + 1
-		offset = (page - 1) * size
+	if page-1 > maxOffset/size {
+		return core.PageRequest{}, c.Error(http.StatusBadRequest, "Page offset exceeds the limit. Use cursor pagination.")
 	}
-	return core.PageRequest{Page: page, PageSize: size, Offset: offset, Limit: size}
+	c.page = core.PageRequest{Page: page, PageSize: size, Offset: (page - 1) * size, Limit: size}
+	return c.page, nil
 }
 
 // Scroll returns current scroll request.
@@ -142,17 +157,42 @@ func (c *Context[Model]) Scroll() core.ScrollRequest {
 
 // Sort returns parsed sort orders.
 func (c *Context[Model]) Sort() []SortOrder {
-	items := append([]SortOrder(nil), c.options.sort...)
+	var items []SortOrder
+	seen := make(map[string]bool)
+	add := func(item SortOrder) {
+		if item.Field == "" {
+			item.Field = item.Name
+		}
+		key := strings.ToLower(item.Field)
+		if key != "" && !seen[key] {
+			seen[key] = true
+			items = append(items, item)
+		}
+	}
+	if raw := c.Query[string]("sort"); raw != "" {
+		allowed := make(map[string]string, len(c.options.sortFields))
+		for _, field := range c.options.sortFields {
+			allowed[field.Name] = field.Field
+		}
+		for part := range strings.SplitSeq(raw, ",") {
+			name, desc := strings.CutPrefix(strings.TrimSpace(part), "-")
+			if target, ok := allowed[name]; ok {
+				direction := "asc"
+				if desc {
+					direction = "desc"
+				}
+				add(SortOrder{Name: name, Field: target, Direction: direction})
+			}
+		}
+	}
 	for _, field := range c.options.sortFields {
-		target := field.Field
-		if target == "" {
-			target = field.Name
-		}
 		direction := strings.ToLower(c.Query[string](field.Name + "_sort"))
-		if direction != "asc" && direction != "desc" {
-			continue
+		if direction == "asc" || direction == "desc" {
+			add(SortOrder{Name: field.Name, Field: field.Field, Direction: direction})
 		}
-		items = append(items, SortOrder{Name: field.Name, Field: target, Direction: direction})
+	}
+	for _, item := range c.options.sort {
+		add(item)
 	}
 	return items
 }
@@ -165,6 +205,13 @@ func (c *Context[Model]) Filters() []filter.Value {
 	items := make([]filter.Value, 0, len(c.options.filters))
 	for _, item := range c.options.filters {
 		value := c.Query[string](item.Name)
+		if item.Operator == filter.InOp || item.Operator == filter.BetweenOp {
+			values := c.QueryValues(item.Name)
+			if len(values) == 0 {
+				values = c.QueryValues(item.Name + "[]")
+			}
+			value = strings.Join(values, ",")
+		}
 		if value == "" {
 			continue
 		}
@@ -177,6 +224,10 @@ func (c *Context[Model]) Filters() []filter.Value {
 	c.filters = items
 	return append([]filter.Value(nil), c.filters...)
 }
+
+// ListModels returns a read-only view of the current page during list
+// transformation. Callers must not modify the slice or its models.
+func (c *Context[Model]) ListModels() []*Model { return c.listModels }
 
 // Relations returns configured relation preload hints.
 func (c *Context[Model]) Relations() []Relation {

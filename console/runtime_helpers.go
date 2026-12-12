@@ -180,7 +180,7 @@ func permissionInfos(app AppContext) []auth.PermissionInfo {
 		return items
 	}
 	for _, item := range appRoutes(app) {
-		if item == nil || item.MetaAs[bool]("can") == false && item.MetaData != nil && item.MetaData["can"] != nil {
+		if item == nil || item.SkipsPermission() {
 			continue
 		}
 		id := item.RouteID()

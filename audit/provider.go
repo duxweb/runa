@@ -29,7 +29,7 @@ func (provider provider) Register(ctx runaprovider.Context) error {
 }
 
 func (provider provider) Shutdown(ctx context.Context, _ runaprovider.Context) error {
-	return Drain(ctx)
+	return stopAsyncPool(ctx)
 }
 
 func applyCodeConfig(config *Config, code Config) {

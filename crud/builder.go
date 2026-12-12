@@ -2,6 +2,7 @@ package crud
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/duxweb/runa/core"
 	"github.com/duxweb/runa/crud/filter"
@@ -83,7 +84,40 @@ func (builder *Builder[Model, Query]) Actions(actions ...Action) *Builder[Model,
 
 // Key sets the model key path parameter.
 func (builder *Builder[Model, Query]) Key(field string) *Builder[Model, Query] {
+	if field == "" {
+		field = "id"
+	}
+	old := builder.options.key
+	if old == field {
+		return builder
+	}
 	builder.options.key = field
+	for _, action := range []Action{ShowAction, EditAction, StoreAction, DeleteAction, RestoreAction, DestroyAction} {
+		item := builder.routes[action]
+		if item == nil {
+			continue
+		}
+		registry := builder.resource.RouteGroup().Registry()
+		if !registry.Unregister(item) {
+			continue
+		}
+		suffix := ""
+		if action == RestoreAction || action == DestroyAction {
+			suffix = "/" + string(action)
+		}
+		base := strings.TrimSuffix(item.Path, "/{"+old+"}"+suffix)
+		item.Path = base + "/{" + field + "}" + suffix
+		item.FullPath = item.Path
+		if item.SchemaDef != nil {
+			for i, param := range item.SchemaDef.InputFields {
+				if param.Source == "path" && param.Name == old {
+					item.SchemaDef.InputFields[i].Name = field
+					item.SchemaDef.InputFields[i].Field = field
+				}
+			}
+		}
+		registry.Register(item)
+	}
 	builder.register()
 	return builder
 }
@@ -160,12 +194,14 @@ func (builder *Builder[Model, Query]) Sort(field string, direction string) *Buil
 // SortFields sets allowed request sort fields.
 func (builder *Builder[Model, Query]) SortFields(fields ...SortField) *Builder[Model, Query] {
 	builder.options.sortFields = append([]SortField(nil), fields...)
+	builder.updateRouteSchemas()
 	return builder
 }
 
 // Filters sets request filters.
 func (builder *Builder[Model, Query]) Filters(filters ...filter.Filter) *Builder[Model, Query] {
 	builder.options.filters = append([]filter.Filter(nil), filters...)
+	builder.updateRouteSchemas()
 	return builder
 }
 
@@ -345,57 +381,41 @@ func (builder *Builder[Model, Query]) register() {
 		if builder.routes[action] != nil {
 			continue
 		}
-		var item *route.Route
+		keyPath := "/{" + builder.options.key + "}"
+		var method, path string
 		switch action {
 		case ListAction:
-			item = builder.resource.RouteGroup().Get(builder.resource.Path(), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method = http.MethodGet
 		case ShowAction:
-			item = builder.resource.RouteGroup().Get(joinPath(builder.resource.Path(), "/{"+builder.options.key+"}"), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method, path = http.MethodGet, keyPath
 		case CreateAction:
-			item = builder.resource.RouteGroup().Post(builder.resource.Path(), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method = http.MethodPost
 		case EditAction:
-			item = builder.resource.RouteGroup().Put(joinPath(builder.resource.Path(), "/{"+builder.options.key+"}"), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method, path = http.MethodPut, keyPath
 		case StoreAction:
-			item = builder.resource.RouteGroup().Patch(joinPath(builder.resource.Path(), "/{"+builder.options.key+"}"), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method, path = http.MethodPatch, keyPath
 		case DeleteAction:
-			item = builder.resource.RouteGroup().Delete(joinPath(builder.resource.Path(), "/{"+builder.options.key+"}"), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method, path = http.MethodDelete, keyPath
 		case BatchAction:
-			item = builder.resource.RouteGroup().Post(joinPath(builder.resource.Path(), "/batch"), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method, path = http.MethodPost, "/batch"
 		case RestoreAction:
-			item = builder.resource.RouteGroup().Put(joinPath(builder.resource.Path(), "/{"+builder.options.key+"}/restore"), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method, path = http.MethodPut, keyPath+"/restore"
 		case DestroyAction:
-			item = builder.resource.RouteGroup().Delete(joinPath(builder.resource.Path(), "/{"+builder.options.key+"}/destroy"), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method, path = http.MethodDelete, keyPath+"/destroy"
 		case ExportAction:
-			item = builder.resource.RouteGroup().Get(joinPath(builder.resource.Path(), "/export"), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method, path = http.MethodGet, "/export"
 		case ImportAction:
-			item = builder.resource.RouteGroup().Post(joinPath(builder.resource.Path(), "/import"), builder.handle(action))
-			builder.resourceRoute(action, item)
+			method, path = http.MethodPost, "/import"
+		default:
+			continue
 		}
-		if item != nil {
-			builder.routes[action] = item
+		item := builder.resource.Handle(method, string(action), path, builder.handle(action))
+		if override := builder.summaries[action]; override != "" {
+			item.Summary(override)
 		}
+		builder.applyRouteSchema(action, item)
+		builder.routes[action] = item
 	}
-}
-
-func (builder *Builder[Model, Query]) resourceRoute(action Action, item *route.Route) {
-	builder.resource.ApplyTo(string(action), item)
-	if summary := builder.resource.SummaryValue(); summary != "" {
-		item.Summary(defaultSummary(summary, action))
-	}
-	if override := builder.summaries[action]; override != "" {
-		item.Summary(override)
-	}
-	builder.applyRouteSchema(action, item)
 }
 
 func (builder *Builder[Model, Query]) updateRouteSchemas() {
@@ -427,6 +447,11 @@ func (builder *Builder[Model, Query]) handle(action Action) route.Handler {
 		}
 		switch action {
 		case ListAction:
+			if c.Pagination() == PageMode {
+				if _, err := c.checkedPage(); err != nil {
+					return err
+				}
+			}
 			return builder.list(c)
 		case ShowAction:
 			return builder.show(c)
@@ -469,6 +494,7 @@ func (builder *Builder[Model, Query]) list(c *Context[Model]) error {
 	if err != nil {
 		return err
 	}
+	c.listModels = models
 	items, err := builder.transformList(c, models)
 	if err != nil {
 		return err
@@ -847,47 +873,4 @@ func (builder *Builder[Model, Query]) hasAction(action Action) bool {
 		}
 	}
 	return false
-}
-
-func joinPath(prefix string, path string) string {
-	if prefix == "" || prefix == "/" {
-		if path == "" {
-			return "/"
-		}
-		return path
-	}
-	if path == "" || path == "/" {
-		return prefix
-	}
-	if path[0] != '/' {
-		path = "/" + path
-	}
-	return prefix + path
-}
-
-func defaultSummary(summary string, action Action) string {
-	switch action {
-	case ListAction:
-		return "List " + summary
-	case ShowAction:
-		return "Show " + summary
-	case CreateAction:
-		return "Create " + summary
-	case EditAction:
-		return "Edit " + summary
-	case StoreAction:
-		return "Save " + summary
-	case DeleteAction:
-		return "Delete " + summary
-	case RestoreAction:
-		return "Restore " + summary
-	case DestroyAction:
-		return "Permanently delete " + summary
-	case ImportAction:
-		return "Import " + summary
-	case ExportAction:
-		return "Export " + summary
-	default:
-		return summary
-	}
 }

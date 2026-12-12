@@ -13,37 +13,37 @@ func TestAsyncPoolBoundedDropAndDrain(t *testing.T) {
 	release := make(chan struct{})
 	var completed atomic.Int32
 
-	if !pool.enqueue(func() error {
+	if !pool.TrySubmit(func(context.Context) error {
 		close(started)
 		<-release
 		completed.Add(1)
 		return nil
-	}, Entry{Action: "first"}) {
+	}) {
 		t.Fatal("first job should be enqueued")
 	}
 	<-started
 
-	if !pool.enqueue(func() error {
+	if !pool.TrySubmit(func(context.Context) error {
 		completed.Add(1)
 		return nil
-	}, Entry{Action: "second"}) {
+	}) {
 		t.Fatal("second job should be enqueued")
 	}
 
-	if pool.enqueue(func() error {
+	if pool.TrySubmit(func(context.Context) error {
 		completed.Add(1)
 		return nil
-	}, Entry{Action: "third"}) {
+	}) {
 		t.Fatal("third job should be dropped when buffer is full")
 	}
-	if pool.dropped.Load() != 1 {
-		t.Fatalf("dropped = %d, want 1", pool.dropped.Load())
+	if pool.Info().Rejected != 1 {
+		t.Fatalf("dropped = %d, want 1", pool.Info().Rejected)
 	}
 
 	close(release)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := pool.drain(ctx); err != nil {
+	if err := pool.Stop(ctx); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	if completed.Load() != 2 {

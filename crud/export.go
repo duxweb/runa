@@ -3,8 +3,10 @@ package crud
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -117,59 +119,82 @@ func (exporter *Exporter[Model, Output]) runExport[Query any](builder *Builder[M
 		result := &ExportResult{ID: request.ID, Status: "pending"}
 		return c.JSON(result)
 	}
+	format := exporter.format(c)
+	return exporter.writeBatches(builder, c, format, false, func(contentType string) io.Writer {
+		name := exporter.config.name
+		if name == "" {
+			name = "export"
+		}
+		w := c.Response()
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.`+format+`"`)
+		w.Header().Set("Content-Type", contentType)
+		return w
+	})
+}
+
+// writeBatches transforms each batch before requesting the next. Custom
+// encoders retain their whole-table contract, but never retain all models.
+func (exporter *Exporter[Model, Output]) writeBatches[Query any](builder *Builder[Model, Query], c *Context[Model], format string, async bool, output func(string) io.Writer) error {
+	encoder, ok := exportEncoder(format)
+	if !ok || !formatAllowed(exporter.config.formats, format) {
+		return unsupportedExportFormat(format)
+	}
 	query, err := builder.queryFor(c, true)
 	if err != nil {
 		return err
 	}
-	store, ok := builder.store.(ExportStore[Model, Query])
-	if !ok {
-		models, _, err := builder.store.List(c, query)
-		if err != nil {
-			return err
+	batches := func(visit func(ExportTable) error) error {
+		emitted := false
+		emit := func(items []*Model) error {
+			table, err := exporter.table(c, items)
+			if err != nil {
+				return err
+			}
+			emitted = true
+			return visit(table)
 		}
-		return exporter.write(c, models)
+		if store, ok := builder.store.(ExportStore[Model, Query]); ok {
+			batch := exporter.config.batch
+			if batch <= 0 {
+				batch = 500
+			}
+			if err := store.Export(c, query, batch, emit); err != nil {
+				return err
+			}
+		} else {
+			if async {
+				return fmt.Errorf("async export requires ExportStore")
+			}
+			items, _, err := builder.store.List(c, query)
+			if err != nil {
+				return err
+			}
+			if err := emit(items); err != nil {
+				return err
+			}
+		}
+		if !emitted {
+			return emit(nil)
+		}
+		return nil
 	}
-	models := make([]*Model, 0)
-	batch := exporter.config.batch
-	if batch <= 0 {
-		batch = 500
+	if encoder.stream != nil {
+		return encoder.stream(output(encoder.contentType), batches)
 	}
-	if err := store.Export(c, query, batch, func(items []*Model) error {
-		models = append(models, items...)
+	var full ExportTable
+	if err := batches(func(table ExportTable) error {
+		full.Headers = table.Headers
+		full.Rows = append(full.Rows, table.Rows...)
 		return nil
 	}); err != nil {
 		return err
 	}
-	return exporter.write(c, models)
-}
-
-func (exporter *Exporter[Model, Output]) write(c *Context[Model], models []*Model) error {
-	format := exporter.format(c)
-	if !formatAllowed(exporter.config.formats, format) {
-		return unsupportedExportFormat(format)
-	}
-	data, contentType, err := exporter.encode(c, format, models)
+	data, contentType, err := encoder.legacy(full)
 	if err != nil {
 		return err
 	}
-	name := exporter.config.name
-	if name == "" {
-		name = "export"
-	}
-	c.Set("Content-Disposition", `attachment; filename="`+name+`.`+format+`"`)
-	return c.Status(http.StatusOK).Blob(contentType, data)
-}
-
-func (exporter *Exporter[Model, Output]) encode(c *Context[Model], format string, models []*Model) ([]byte, string, error) {
-	encoder, ok := exportEncoder(format)
-	if !ok {
-		return nil, "", unsupportedExportFormat(format)
-	}
-	table, err := exporter.table(c, models)
-	if err != nil {
-		return nil, "", err
-	}
-	return encoder(table)
+	_, err = output(contentType).Write(data)
+	return err
 }
 
 func (exporter *Exporter[Model, Output]) table(c *Context[Model], models []*Model) (ExportTable, error) {
@@ -338,32 +363,6 @@ func (exporter *Exporter[Model, Output]) Run[Query any](ctx context.Context, bui
 			}
 		}()
 	}
-	query, err := builder.queryFor(c, true)
-	if err != nil {
-		return nil, err
-	}
-	store, ok := builder.store.(ExportStore[Model, Query])
-	if !ok {
-		return nil, fmt.Errorf("async export requires ExportStore")
-	}
-	models := make([]*Model, 0)
-	batch := exporter.config.batch
-	if batch <= 0 {
-		batch = 500
-	}
-	if err := store.Export(c, query, batch, func(items []*Model) error {
-		models = append(models, items...)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(request.Format) == "" {
-		request.Format = "csv"
-	}
-	data, contentType, err := exporter.encode(c, request.Format, models)
-	if err != nil {
-		return nil, err
-	}
 	diskName := exporter.config.disk
 	if diskName == "" {
 		diskName = storage.DiskLocal
@@ -376,11 +375,33 @@ func (exporter *Exporter[Model, Output]) Run[Query any](ctx context.Context, bui
 		return nil, err
 	}
 	path := exporter.filePath(&request)
-	if err := disk.PutBytes(ctx, path, data, storage.ContentType(contentType)); err != nil {
+	// Spool to a private temporary file so failed batches cannot publish
+	// partial exports and storage drivers can rewind for retries.
+	tmp, err := os.CreateTemp("", "runa-export-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	var mime string
+	if err := exporter.writeBatches(builder, c, request.Format, true, func(contentType string) io.Writer {
+		mime = contentType
+		return tmp
+	}); err != nil {
+		return nil, err
+	}
+	size, err := tmp.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	if err := disk.Put(ctx, path, tmp, storage.ContentType(mime)); err != nil {
 		return nil, err
 	}
 	url, _ := disk.URL(ctx, path)
-	file = &ExportFile{Disk: diskName, Path: path, URL: url, Size: int64(len(data))}
+	file = &ExportFile{Disk: diskName, Path: path, URL: url, Size: size}
 	if exporter.config.queue != nil && exporter.config.queue.done != nil {
 		if err := exporter.config.queue.done(ctx, &request, file); err != nil {
 			return nil, err
