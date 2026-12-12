@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/cloudwego/eino v0.9.23
-	github.com/duxweb/runa/core v0.1.7-0.20261212042506-1692e2c33fa3
+	github.com/duxweb/runa/core v0.1.7
 )
 
 require (

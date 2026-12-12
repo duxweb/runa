@@ -7,7 +7,7 @@ require (
 	github.com/cloudwego/eino-ext/components/embedding/openai v0.0.0-20261109121412-fa3cb9b7ad6a
 	github.com/cloudwego/eino-ext/components/model/openai v0.1.13
 	github.com/duxweb/runa/ai v0.1.5
-	github.com/duxweb/runa/core v0.1.7-0.20261212042506-1692e2c33fa3
+	github.com/duxweb/runa/core v0.1.7
 )
 
 require (
