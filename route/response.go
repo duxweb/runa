@@ -55,10 +55,15 @@ func (recorder *StatusRecorder) Written() bool {
 
 // Flush forwards flushing through the underlying response writer.
 func (recorder *StatusRecorder) Flush() {
+	_ = recorder.FlushError()
+}
+
+// FlushError passes transport errors through http.ResponseController.
+func (recorder *StatusRecorder) FlushError() error {
 	if recorder.status == 0 {
 		recorder.status = http.StatusOK
 	}
-	_ = http.NewResponseController(recorder.writer).Flush()
+	return http.NewResponseController(recorder.writer).Flush()
 }
 
 // Unwrap returns the underlying response writer.

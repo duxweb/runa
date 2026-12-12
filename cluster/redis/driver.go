@@ -10,6 +10,7 @@ import (
 
 	"github.com/duxweb/runa/cluster"
 	"github.com/duxweb/runa/core"
+	"github.com/duxweb/runa/internal/redisconfig"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -17,7 +18,6 @@ const (
 	defaultDriverName  = "redis"
 	defaultSharedName  = "default"
 	defaultConfigPath  = "cluster.redis"
-	defaultRedisAddr   = "127.0.0.1:6379"
 	defaultRedisPrefix = "runa:cluster"
 )
 
@@ -31,21 +31,13 @@ type redisOptionFunc func(*redisOptions)
 func (fn redisOptionFunc) applyRedis(options *redisOptions) { fn(options) }
 
 type redisOptions struct {
-	name         string
-	prefix       string
-	now          func() time.Time
-	configPath   string
-	useName      string
-	client       *goredis.Client
-	addr         string
-	username     string
-	password     string
-	db           int
-	dialTimeout  time.Duration
-	readTimeout  time.Duration
-	writeTimeout time.Duration
-	poolSize     int
-	minIdle      int
+	name       string
+	prefix     string
+	now        func() time.Time
+	configPath string
+	useName    string
+	client     *goredis.Client
+	redisconfig.Connection
 }
 
 // Prefix sets the Redis key prefix.
@@ -72,31 +64,31 @@ func Client(client *goredis.Client) Option {
 	return redisOptionFunc(func(options *redisOptions) { options.client = client })
 }
 func Addr(value string) Option {
-	return redisOptionFunc(func(options *redisOptions) { options.addr = value })
+	return redisOptionFunc(func(options *redisOptions) { options.Addr = value })
 }
 func Auth(username string, password string) Option {
-	return redisOptionFunc(func(options *redisOptions) { options.username, options.password = username, password })
+	return redisOptionFunc(func(options *redisOptions) { options.Username, options.Password = username, password })
 }
 func Password(value string) Option {
-	return redisOptionFunc(func(options *redisOptions) { options.password = value })
+	return redisOptionFunc(func(options *redisOptions) { options.Password = value })
 }
 func DB(value int) Option {
-	return redisOptionFunc(func(options *redisOptions) { options.db = value })
+	return redisOptionFunc(func(options *redisOptions) { options.DB = value })
 }
 func DialTimeout(value time.Duration) Option {
-	return redisOptionFunc(func(options *redisOptions) { options.dialTimeout = value })
+	return redisOptionFunc(func(options *redisOptions) { options.DialTimeout = value })
 }
 func ReadTimeout(value time.Duration) Option {
-	return redisOptionFunc(func(options *redisOptions) { options.readTimeout = value })
+	return redisOptionFunc(func(options *redisOptions) { options.ReadTimeout = value })
 }
 func WriteTimeout(value time.Duration) Option {
-	return redisOptionFunc(func(options *redisOptions) { options.writeTimeout = value })
+	return redisOptionFunc(func(options *redisOptions) { options.WriteTimeout = value })
 }
 func PoolSize(value int) Option {
-	return redisOptionFunc(func(options *redisOptions) { options.poolSize = value })
+	return redisOptionFunc(func(options *redisOptions) { options.PoolSize = value })
 }
 func MinIdle(value int) Option {
-	return redisOptionFunc(func(options *redisOptions) { options.minIdle = value })
+	return redisOptionFunc(func(options *redisOptions) { options.MinIdle = value })
 }
 func Config(path string) Option {
 	return redisOptionFunc(func(options *redisOptions) { options.configPath = path })
@@ -225,7 +217,7 @@ func (driver *redisDriver) instanceKey(id string) string {
 }
 
 func defaultOptions() redisOptions {
-	return redisOptions{name: defaultDriverName, prefix: defaultRedisPrefix, now: core.Now, useName: defaultSharedName, addr: defaultRedisAddr}
+	return redisOptions{name: defaultDriverName, prefix: defaultRedisPrefix, now: core.Now, useName: defaultSharedName, Connection: redisconfig.Connection{Addr: redisconfig.DefaultAddr}}
 }
 
 func applyOptions(options *redisOptions, items ...Option) {
@@ -250,7 +242,7 @@ func normalizeOptions(options *redisOptions) {
 	if options.useName == "" {
 		options.useName = defaultSharedName
 	}
-	if options.addr == "" {
-		options.addr = defaultRedisAddr
+	if options.Addr == "" {
+		options.Addr = redisconfig.DefaultAddr
 	}
 }

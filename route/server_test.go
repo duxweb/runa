@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/duxweb/runa/host"
 )
 
 func TestStartupBannerHostPrintsHTTPInfo(t *testing.T) {
@@ -154,8 +156,8 @@ func TestDisplayBind(t *testing.T) {
 		"[::1]:8080":     "[::1]:8080",
 	}
 	for input, expected := range cases {
-		if actual := displayBind(input); actual != expected {
-			t.Fatalf("displayBind(%q) = %q, want %q", input, actual, expected)
+		if actual := host.DisplayAddr(input); actual != expected {
+			t.Fatalf("host.DisplayAddr(%q) = %q, want %q", input, actual, expected)
 		}
 	}
 }

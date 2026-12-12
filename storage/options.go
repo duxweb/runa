@@ -1,6 +1,11 @@
 package storage
 
-import "github.com/duxweb/runa/core"
+import (
+	"mime"
+	"path/filepath"
+
+	"github.com/duxweb/runa/core"
+)
 
 // DiskOption configures a named disk.
 type DiskOption interface {
@@ -250,4 +255,12 @@ func fileOptionsWithContentType(options FileOptions, contentType string) FileOpt
 		options.Meta = make(core.Map)
 	}
 	return options
+}
+
+// InferContentType uses a filename extension and falls back to binary data.
+func InferContentType(name string) string {
+	if value := mime.TypeByExtension(filepath.Ext(name)); value != "" {
+		return value
+	}
+	return core.MIMEOctetStream
 }

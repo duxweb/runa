@@ -414,3 +414,24 @@ func TestSendFilePreservesRangeAndNotFound(t *testing.T) {
 		t.Fatalf("missing status=%d", missingResp.Code)
 	}
 }
+
+func TestJSONDefaultsRespectExplicitZeroValues(t *testing.T) {
+	type input struct {
+		Name    string `json:"name" default:"guest"`
+		Enabled bool   `json:"enabled" default:"true"`
+		Amount  int    `json:"amount" default:"2"`
+	}
+	for raw, want := range map[string]input{
+		"{}":                                     {Name: "guest", Enabled: true, Amount: 2},
+		`{"name":"","enabled":false,"amount":0}`: {},
+		`{"name":"Alice"}`:                       {Name: "Alice", Enabled: true, Amount: 2},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		ctx := NewContext(httptest.NewRecorder(), req, nil, nil)
+		got, err := ctx.Input[input]()
+		if err != nil || *got != want {
+			t.Fatalf("input %s: got %+v, %v", raw, got, err)
+		}
+	}
+}

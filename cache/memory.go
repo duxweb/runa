@@ -88,6 +88,15 @@ func (store *memoryStore) GetMany(ctx context.Context, keys []string) (map[strin
 }
 
 func (store *memoryStore) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
+	store.put(key, value, ttl, false)
+	return nil
+}
+
+func (store *memoryStore) SetIfAbsent(_ context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
+	return store.put(key, value, ttl, true), nil
+}
+
+func (store *memoryStore) put(key string, value []byte, ttl time.Duration, onlyNew bool) bool {
 	if ttl <= 0 {
 		ttl = store.options.TTL
 	}
@@ -99,6 +108,10 @@ func (store *memoryStore) Set(_ context.Context, key string, value []byte, ttl t
 
 	store.mu.Lock()
 	if element := store.items[fullKey]; element != nil {
+		if onlyNew && !expired(element.Value.(*memoryItem), core.Now()) {
+			store.mu.Unlock()
+			return false
+		}
 		store.remove(element)
 	}
 	store.items[fullKey] = store.order.PushFront(item)
@@ -107,7 +120,7 @@ func (store *memoryStore) Set(_ context.Context, key string, value []byte, ttl t
 	store.mu.Unlock()
 
 	store.set.Add(1)
-	return nil
+	return true
 }
 
 func (store *memoryStore) SetMany(ctx context.Context, values map[string][]byte, ttl time.Duration) error {

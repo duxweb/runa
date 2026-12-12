@@ -309,6 +309,14 @@ func (ctx *Context) cachedQuery() url.Values {
 	return ctx.queryValues
 }
 
+// QueryValues returns all query values without exposing the cached slice.
+func (ctx *Context) QueryValues(name string) []string {
+	if ctx == nil {
+		return nil
+	}
+	return append([]string(nil), ctx.cachedQuery()[name]...)
+}
+
 // Query returns a query value cast to T.
 func (ctx *Context) Query[T any](name string, fallback ...T) T {
 	if ctx == nil || ctx.request == nil {

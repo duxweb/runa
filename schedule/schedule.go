@@ -372,6 +372,7 @@ type Unit struct {
 	mu        sync.Mutex
 	reloadMu  sync.Mutex
 	reloadGen uint64
+	retired   []context.Context
 	state     map[string]*runState
 }
 
@@ -416,11 +417,19 @@ func (unit *Unit) Start(ctx context.Context) error {
 		unit.mu.Unlock()
 		return nil
 	}
+	if unit.status == host.Stopping {
+		unit.mu.Unlock()
+		return fmt.Errorf("schedule is still stopping")
+	}
+	gen := unit.reloadGen
+	loaderCtx, stopLoad := context.WithCancel(core.NormalizeContext(ctx))
+	defer stopLoad()
+	unit.cancel = stopLoad
 	unit.status = host.Starting
 	unit.mu.Unlock()
 
-	if err := unit.registry.runOnStart(ctx); err != nil {
-		unit.setStatus(host.Failed)
+	if err := unit.registry.runOnStart(loaderCtx); err != nil {
+		unit.setStatus(gen, host.Failed)
 		return err
 	}
 
@@ -428,17 +437,22 @@ func (unit *Unit) Start(ctx context.Context) error {
 	cronRunner, err := unit.buildRunner(runCtx, true)
 	if err != nil {
 		cancel()
-		unit.setStatus(host.Failed)
+		unit.setStatus(gen, host.Failed)
 		return err
 	}
 	unit.mu.Lock()
+	if unit.reloadGen != gen || unit.status != host.Starting {
+		unit.mu.Unlock()
+		cancel()
+		return context.Canceled
+	}
 	unit.cron = cronRunner
 	unit.runCtx = runCtx
 	unit.cancel = cancel
 	unit.status = host.Running
-	unit.mu.Unlock()
 	unit.registry.attach(unit)
 	cronRunner.Start()
+	unit.mu.Unlock()
 	return nil
 }
 
@@ -472,10 +486,10 @@ func (unit *Unit) Reload(ctx context.Context) error {
 	nextRunner.Start()
 	prev := unit.cron
 	unit.cron = nextRunner
-	unit.mu.Unlock()
 	if prev != nil {
-		prev.Stop()
+		unit.retireLocked(prev)
 	}
+	unit.mu.Unlock()
 	return nil
 }
 
@@ -496,32 +510,48 @@ func (unit *Unit) ReloadGeneration() uint64 {
 	return unit.reloadGen
 }
 
+// retireLocked stops scheduling new work and keeps unfinished generations
+// visible to Stop. Cron.Stop never waits for the job callbacks themselves.
+func (unit *Unit) retireLocked(runner *cron.Cron) {
+	remaining := unit.retired[:0]
+	for _, done := range unit.retired {
+		if done.Err() == nil {
+			remaining = append(remaining, done)
+		}
+	}
+	clear(unit.retired[len(remaining):])
+	unit.retired = append(remaining, runner.Stop())
+}
+
 // Stop stops the scheduler and waits for running jobs.
 func (unit *Unit) Stop(ctx context.Context) error {
 	ctx = core.NormalizeContext(ctx)
 	unit.mu.Lock()
 	unit.reloadGen++
-	cronRunner := unit.cron
+	gen := unit.reloadGen
+	if unit.cron != nil {
+		unit.retireLocked(unit.cron)
+	}
+	retired := append([]context.Context(nil), unit.retired...)
 	cancel := unit.cancel
 	unit.cron = nil
 	unit.runCtx = nil
 	unit.cancel = nil
 	unit.status = host.Stopping
-	unit.mu.Unlock()
 	unit.registry.detach(unit)
+	unit.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if cronRunner != nil {
-		stopped := cronRunner.Stop()
+	for _, stopped := range retired {
 		select {
 		case <-stopped.Done():
 		case <-ctx.Done():
-			unit.setStatus(host.Failed)
+			unit.setStatus(gen, host.Failed)
 			return ctx.Err()
 		}
 	}
-	unit.setStatus(host.Stopped)
+	unit.setStatus(gen, host.Stopped)
 	return nil
 }
 
@@ -533,6 +563,9 @@ func (unit *Unit) Status() host.Status {
 }
 
 func (unit *Unit) run(ctx context.Context, item entry) {
+	if ctx.Err() != nil {
+		return
+	}
 	state := unit.runState(item.name)
 	state.mu.Lock()
 	if state.running {
@@ -576,7 +609,8 @@ func (unit *Unit) run(ctx context.Context, item entry) {
 		}
 
 		state.mu.Lock()
-		if !state.pending {
+		if !state.pending || ctx.Err() != nil {
+			state.pending = false
 			state.running = false
 			state.mu.Unlock()
 			return
@@ -597,10 +631,12 @@ func (unit *Unit) runState(name string) *runState {
 	return state
 }
 
-func (unit *Unit) setStatus(status host.Status) {
+func (unit *Unit) setStatus(gen uint64, status host.Status) {
 	unit.mu.Lock()
 	defer unit.mu.Unlock()
-	unit.status = status
+	if unit.reloadGen == gen {
+		unit.status = status
+	}
 }
 
 type runState struct {

@@ -95,8 +95,9 @@ type fieldBindSpec struct {
 }
 
 type structBindPlan struct {
-	hasJSON bool
-	fields  []fieldBindSpec
+	hasJSON      bool
+	fields       []fieldBindSpec
+	jsonDefaults []fieldBindSpec
 }
 
 var bindPlanCache sync.Map // map[reflect.Type]*structBindPlan
@@ -115,6 +116,17 @@ func buildStructBindPlan(t reflect.Type) *structBindPlan {
 		hasJSON: hasJSONFields(t),
 	}
 	collectBindSpecs(t, nil, &plan.fields)
+	if plan.hasJSON {
+		fields := plan.fields[:0]
+		for _, field := range plan.fields {
+			if field.kind == bindKindValue && len(field.sources) == 0 && field.defaultVal != "" {
+				plan.jsonDefaults = append(plan.jsonDefaults, field)
+			} else {
+				fields = append(fields, field)
+			}
+		}
+		plan.fields = fields
+	}
 	return plan
 }
 
@@ -210,6 +222,13 @@ func (ctx *Context) bindStruct(value reflect.Value) error {
 	plan := getStructBindPlan(value.Type())
 	var cache bodyReadCache
 	if plan.hasJSON {
+		// Apply defaults before decoding so explicit zero values survive binding.
+		for _, spec := range plan.jsonDefaults {
+			field := fieldByIndex(value, spec.index)
+			if field.CanSet() && setField(field, spec.defaultVal) != nil {
+				return validate.Invalid(validate.FieldError{Field: spec.name, Name: spec.displayName, Code: "cast", Message: fmt.Sprintf("%s type conversion failed", spec.displayName)})
+			}
+		}
 		if err := ctx.bindJSONBody(value, &cache); err != nil {
 			return err
 		}

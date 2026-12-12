@@ -3,8 +3,9 @@ package orostore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"sort"
+	"strings"
 	"time"
 
 	"github.com/cloudwego/eino/schema"
@@ -77,6 +78,9 @@ func (store *Store) Create(ctx context.Context, value session.Session) error {
 	if store == nil || store.DB == nil {
 		return fmt.Errorf("ai session orostore: database is required")
 	}
+	if value.ID == "" || value.OwnerID == "" {
+		return session.ErrNotFound
+	}
 	if value.CreatedAt.IsZero() {
 		value.CreatedAt = time.Now().UTC()
 	}
@@ -87,6 +91,9 @@ func (store *Store) Create(ctx context.Context, value session.Session) error {
 		Model:     oro.Model{CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt},
 		SessionID: value.ID, OwnerID: value.OwnerID, Title: value.Title, ModelName: value.Model, AssistantID: value.AssistantID,
 	})
+	if errors.Is(err, oro.ErrConflict) {
+		return errors.Join(session.ErrConflict, err)
+	}
 	return err
 }
 
@@ -102,15 +109,52 @@ func (store *Store) Get(ctx context.Context, ownerID, id string) (session.Sessio
 }
 
 func (store *Store) List(ctx context.Context, ownerID string) ([]session.Session, error) {
-	rows, err := store.DB.Use[sessionRecord]().Where("OwnerID", ownerID).OrderByDesc("UpdatedAt").Get(ctx)
+	rows, err := store.DB.Use[sessionRecord]().Where("OwnerID", ownerID).OrderByDesc("UpdatedAt").OrderByDesc("ID").Get(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return fromRecords(rows), nil
+}
+
+// ListAll lists metadata across owners. Callers must authorize administrative access.
+func (store *Store) ListAll(ctx context.Context, keyword string, limit, offset int) ([]session.Session, int64, error) {
+	if limit <= 0 || offset < 0 {
+		return nil, 0, fmt.Errorf("ai session orostore: invalid page bounds")
+	}
+	query := store.DB.Use[sessionRecord]()
+	if keyword = strings.TrimSpace(keyword); keyword != "" {
+		query = query.Where(oro.Field("Title").Contains(keyword))
+	}
+	total, err := query.Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if int64(offset) >= total {
+		return []session.Session{}, total, nil
+	}
+	rows, err := query.OrderByDesc("UpdatedAt").OrderByDesc("ID").Limit(limit).Offset(offset).Get(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	return fromRecords(rows), total, nil
+}
+
+// FindByID looks up metadata across owners. Callers must authorize administrative access.
+func (store *Store) FindByID(ctx context.Context, id string) (*session.Session, error) {
+	row, err := store.DB.Use[sessionRecord]().Where("SessionID", id).First(ctx)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	value := fromRecord(row)
+	return &value, nil
+}
+
+func fromRecords(rows []*sessionRecord) []session.Session {
 	result := make([]session.Session, len(rows))
 	for index, row := range rows {
 		result[index] = fromRecord(row)
 	}
-	return result, nil
+	return result
 }
 
 func (store *Store) SetModel(ctx context.Context, ownerID, id, modelName string) error {
@@ -129,21 +173,18 @@ func (store *Store) Append(ctx context.Context, ownerID, id string, value *schem
 	if err != nil {
 		return err
 	}
-	return store.DB.Transaction(ctx, func(tx *oro.DB) error {
-		parent, err := tx.Use[sessionRecord]().Where("SessionID", id).Where("OwnerID", ownerID).LockForUpdate().First(ctx)
+	return store.mutate(ctx, ownerID, id, func(ctx context.Context, tx *oro.DB) error {
+		last, err := tx.Use[messageRecord]().Select("Sequence").Where("SessionID", id).Where("OwnerID", ownerID).OrderByDesc("Sequence").First(ctx)
 		if err != nil {
 			return err
 		}
-		if parent == nil {
-			return session.ErrNotFound
-		}
-		count, err := tx.Use[messageRecord]().Where("SessionID", id).Where("OwnerID", ownerID).Count(ctx)
-		if err != nil {
-			return err
+		next := uint64(1)
+		if last != nil {
+			next = last.Sequence + 1
 		}
 		_, err = tx.Use[messageRecord]().Create(ctx, &messageRecord{
 			Model:     oro.Model{CreatedAt: time.Now().UTC()},
-			SessionID: id, OwnerID: ownerID, Sequence: uint64(count + 1), Message: string(encoded),
+			SessionID: id, OwnerID: ownerID, Sequence: next, Message: string(encoded),
 		})
 		if err != nil {
 			return err
@@ -157,11 +198,10 @@ func (store *Store) History(ctx context.Context, ownerID, id string) ([]session.
 	if _, err := store.Get(ctx, ownerID, id); err != nil {
 		return nil, err
 	}
-	rows, err := store.DB.Use[messageRecord]().Where("SessionID", id).Where("OwnerID", ownerID).Get(ctx)
+	rows, err := store.DB.Use[messageRecord]().Where("SessionID", id).Where("OwnerID", ownerID).OrderBy("Sequence").Get(ctx)
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Sequence < rows[j].Sequence })
 	result := make([]session.Message, 0, len(rows))
 	for _, row := range rows {
 		var message schema.Message

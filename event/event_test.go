@@ -152,3 +152,15 @@ func TestOffRemovesAllMatchingListenersAndEmitRawRejectsNullPointer(t *testing.T
 		t.Fatalf("calls = %d, want 0 after Off()", calls)
 	}
 }
+
+func TestListenerFlagTracksRegistration(t *testing.T) {
+	registry := New()
+	registry.On("drivers", func(context.Context, *EventOf[int]) error { return nil }, ListenerName("first"), Meta("local", true))
+	if !registry.HasListenerFlag("drivers", "local") || registry.HasListenerFlag("other", "local") || registry.HasListenerFlag("drivers", "unknown") {
+		t.Fatal("unexpected event flags")
+	}
+	registry.Off("drivers", "first")
+	if registry.HasListenerFlag("drivers", "local") {
+		t.Fatal("flag retained after unregister")
+	}
+}

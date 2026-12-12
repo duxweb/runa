@@ -96,7 +96,7 @@ func (item *startupBannerHost) print() {
 	tools := startupTools(item.registry, baseURL)
 	entries := []startupEntry{
 		{Label: "URL", Value: baseURL, ValueColor: palette.link()},
-		{Label: "Bind", Value: displayBind(addr)},
+		{Label: "Bind", Value: host.DisplayAddr(addr)},
 		{Label: "Env", Value: env},
 		{Label: "Unit", Value: item.Name()},
 		{Label: "PID", Value: strconv.Itoa(os.Getpid())},
@@ -128,17 +128,6 @@ func displayHTTPURL(addr string) string {
 		hostName = "localhost"
 	}
 	return "http://" + net.JoinHostPort(hostName, port)
-}
-
-func displayBind(addr string) string {
-	hostName, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr
-	}
-	if hostName == "" || hostName == "::" || hostName == "[::]" || hostName == "0.0.0.0" {
-		hostName = "*"
-	}
-	return net.JoinHostPort(hostName, port)
 }
 
 type startupTool struct {

@@ -212,3 +212,27 @@ func (group *flightGroup) Do(key string, fn func() (any, error)) (value any, err
 	call.val, call.err = fn()
 	return call.val, call.err
 }
+
+// ConditionalSetter is an optional capability for atomic first-writer claims.
+type ConditionalSetter[T any] interface {
+	SetIfAbsent(context.Context, string, T, time.Duration) (bool, error)
+}
+
+func (cache *typedCache[T]) SetIfAbsent(ctx context.Context, key string, value T, ttl time.Duration) (bool, error) {
+	store, ok := cache.store.(ConditionalSetter[[]byte])
+	if !ok {
+		return false, fmt.Errorf("cache driver %s does not support conditional writes", cache.store.Name())
+	}
+	body, err := cache.options.Codec.Marshal(value)
+	if err != nil {
+		return false, err
+	}
+	if ttl <= 0 {
+		ttl = cache.options.TTL
+	}
+	stored, err := store.SetIfAbsent(core.NormalizeContext(ctx), cache.key(key), body, ttl)
+	if stored {
+		cache.set.Add(1)
+	}
+	return stored, err
+}

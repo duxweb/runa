@@ -158,3 +158,29 @@ func TestLayeredDriverReadsL2AndBackfillsL1(t *testing.T) {
 		t.Fatalf("l1 backfill=%q ok=%v err=%v", value, ok, err)
 	}
 }
+
+func TestAtomicConditionalSet(t *testing.T) {
+	for _, driver := range []Driver{MemoryDriver(), LayeredDriver(MemoryDriver(), MemoryDriver())} {
+		registry := New()
+		registry.RegisterDriver("claims", driver)
+		registry.Cache("claims", Use("claims"))
+		var wg sync.WaitGroup
+		var winners atomic.Int32
+		for range 64 {
+			wg.Go(func() {
+				pool := registry.MustOf[string]("claims")
+				ok, err := pool.(ConditionalSetter[string]).SetIfAbsent(t.Context(), "visit", "1", time.Hour)
+				if err != nil {
+					t.Error(err)
+				}
+				if ok {
+					winners.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if winners.Load() != 1 {
+			t.Fatalf("got %d winners", winners.Load())
+		}
+	}
+}

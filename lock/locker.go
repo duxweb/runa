@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/duxweb/runa/core"
+	renewer "github.com/duxweb/runa/internal/lease"
 )
 
 type locker struct {
@@ -29,12 +30,14 @@ func (locker *locker) Try(ctx context.Context, key string, options ...LockOption
 		return nil, false, err
 	}
 	storeKey := locker.key(key)
+	started := time.Now()
 	state, ok, err := locker.store.Try(ctx, storeKey, token, opts.TTL)
 	if err != nil || !ok {
 		return nil, ok, err
 	}
 	return &lease{
 		key:      key,
+		started:  started,
 		storeKey: storeKey,
 		token:    state.Token,
 		fencing:  state.Fencing,
@@ -74,32 +77,54 @@ func (locker *locker) With(ctx context.Context, key string, fn func(context.Cont
 		return err
 	}
 
-	runCtx := ctx
-	var cancel context.CancelFunc
-	var stop chan struct{}
-	renewErr := make(chan error, 1)
-	if opts.AutoRenew {
-		runCtx, cancel = context.WithCancel(ctx)
-		stop = make(chan struct{})
-		go autoRenew(runCtx, lease, opts.TTL, stop, renewErr, cancel)
-	}
+	return withLease(ctx, lease, opts, fn)
+}
 
-	runErr := fn(runCtx)
-	if cancel != nil {
-		cancel()
+// TryWith runs fn only when a single nonblocking acquisition succeeds.
+// A false result with no error indicates contention. Set AutoRenew(true)
+// and TTL explicitly when using a third-party Locker with custom defaults.
+func TryWith(ctx context.Context, pool Locker, key string, fn func(context.Context) error, options ...LockOption) (bool, error) {
+	if pool == nil || fn == nil {
+		return false, errors.New("lock: locker and callback required")
 	}
-	if stop != nil {
-		close(stop)
+	ctx = core.NormalizeContext(ctx)
+	base := &locker{}
+	if native, ok := pool.(*locker); ok {
+		base = native
 	}
-	releaseErr := lease.Release(core.DefaultContext())
-	select {
-	case err := <-renewErr:
-		if runErr == nil {
-			runErr = err
+	opts := base.merge(options...)
+	lease, acquired, err := pool.Try(ctx, key, options...)
+	if err != nil || !acquired {
+		return false, err
+	}
+	return true, withLease(ctx, lease, opts, fn)
+}
+
+func withLease(ctx context.Context, held Lease, opts Options, fn func(context.Context) error) (err error) {
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if releaseErr := held.Release(cleanup); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
 		}
-	default:
+	}()
+	if opts.AutoRenew {
+		started := time.Now()
+		if native, ok := held.(*lease); ok {
+			started = native.started
+		}
+		work, stop := renewer.Maintain(ctx, started, opts.TTL, func(ctx context.Context) error { return held.Renew(ctx, opts.TTL) })
+		defer func() {
+			if renewErr := stop(); renewErr != nil {
+				err = errors.Join(err, renewErr)
+			}
+		}()
+		ctx = work
 	}
-	return errors.Join(runErr, releaseErr)
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	return fn(ctx)
 }
 
 func (locker *locker) merge(options ...LockOption) Options {
@@ -115,36 +140,8 @@ func (locker *locker) merge(options ...LockOption) Options {
 
 func (locker *locker) key(key string) string { return locker.options.Prefix + key }
 
-func autoRenew(ctx context.Context, lease Lease, ttl time.Duration, stop <-chan struct{}, renewErr chan<- error, cancel context.CancelFunc) {
-	interval := ttl / 2
-	if interval <= 0 {
-		interval = DefaultTTL / 2
-	}
-	if interval < 10*time.Millisecond {
-		interval = 10 * time.Millisecond
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-stop:
-			return
-		case <-ticker.C:
-			if err := lease.Renew(ctx, ttl); err != nil {
-				select {
-				case renewErr <- err:
-				default:
-				}
-				cancel()
-				return
-			}
-		}
-	}
-}
-
 type lease struct {
+	started  time.Time
 	key      string
 	storeKey string
 	token    string

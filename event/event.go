@@ -437,6 +437,18 @@ func (registry *Registry) Freeze() error {
 	return nil
 }
 
+// HasListenerFlag reports whether a listener on name sets a boolean metadata flag.
+// It reads only that event's entries without cloning the complete registry.
+func (registry *Registry) HasListenerFlag(name, key string) bool {
+	entries, _ := registry.entries(name)
+	for _, entry := range entries {
+		if entry.meta[key] == true {
+			return true
+		}
+	}
+	return false
+}
+
 // Info returns listener snapshots.
 func (registry *Registry) Info() []Info {
 	registry.mu.RLock()

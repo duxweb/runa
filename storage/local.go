@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -426,7 +425,7 @@ func (driver *localDriver) fileInfo(path string, info os.FileInfo) FileInfo {
 	return FileInfo{
 		Path:         cleaned,
 		Size:         info.Size(),
-		ContentType:  contentType(cleaned),
+		ContentType:  InferContentType(cleaned),
 		ETag:         fmt.Sprintf("%x-%x", info.Size(), info.ModTime().UnixNano()),
 		LastModified: info.ModTime(),
 		Meta:         make(core.Map),
@@ -461,11 +460,4 @@ func (driver *localDriver) sign(method string, path string, expires int64, conte
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(method + "\n" + path + "\n" + strconv.FormatInt(expires, 10) + "\n" + contentType))
 	return hex.EncodeToString(mac.Sum(nil))
-}
-
-func contentType(name string) string {
-	if value := mime.TypeByExtension(filepath.Ext(name)); value != "" {
-		return value
-	}
-	return core.MIMEOctetStream
 }

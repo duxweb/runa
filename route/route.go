@@ -69,6 +69,16 @@ func (route *Route) MetaAs[T any](key string, fallback ...T) T {
 // RouteID returns the full route name used by permissions.
 func (route *Route) RouteID() string { return route.RouteName }
 
+// SkipsAuth reports an explicit boolean opt-out. Optional auth still runs middleware.
+func (route *Route) SkipsAuth() bool {
+	return route != nil && route.MetaData["auth"] == false
+}
+
+// SkipsPermission reports an explicit boolean opt-out. A named permission remains protected.
+func (route *Route) SkipsPermission() bool {
+	return route != nil && route.MetaData["can"] == false
+}
+
 // SkipAuth marks this route as not requiring authentication.
 func (route *Route) SkipAuth() *Route {
 	return route.Meta("auth", false)

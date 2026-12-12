@@ -244,3 +244,77 @@ func TestOnStartReplaceByPrefixAndConcurrentReload(t *testing.T) {
 	}
 	_ = fmt.Sprint(registry.Info())
 }
+
+func TestStopWaitsForRetiredRunner(t *testing.T) {
+	registry := New()
+	unit := NewUnit(registry, nil)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	registry.Upsert(DynamicEntry{Name: "block", Spec: "1s", Enabled: true, SkipIfRunning: true, Handler: func(context.Context) {
+		once.Do(func() { close(started) })
+		<-release
+	}})
+	if err := unit.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		close(release)
+		if err := unit.Stop(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("schedule did not start")
+	}
+	registry.Remove("block")
+	for range 2 {
+		if err := unit.Reload(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	if err := unit.Stop(ctx); err != context.DeadlineExceeded {
+		t.Fatalf("early stop: %v", err)
+	}
+}
+
+func TestStopDuringOnStartDoesNotRestartRunner(t *testing.T) {
+	registry := New()
+	entered, release := make(chan struct{}), make(chan struct{})
+	registry.OnStart(func(context.Context) error { close(entered); <-release; return nil })
+	unit := NewUnit(registry, task.New())
+	defer unit.Stop(t.Context())
+	result := make(chan error, 1)
+	go func() { result <- unit.Start(t.Context()) }()
+	<-entered
+	err := unit.Stop(t.Context())
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if startErr := <-result; startErr == nil || unit.Status() != "stopped" {
+		t.Fatalf("stale startup returned %v with status %s", startErr, unit.Status())
+	}
+}
+
+func TestDelayIfRunningDropsPendingAfterCancellation(t *testing.T) {
+	unit := NewUnit(New(), task.New())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	item := entry{name: "work", delayIfRunning: true}
+	item.handler = func(context.Context) {
+		calls++
+		if calls == 1 {
+			unit.run(ctx, item)
+			cancel()
+		}
+	}
+	unit.run(ctx, item)
+	if calls != 1 {
+		t.Fatalf("got %d calls, want one", calls)
+	}
+}

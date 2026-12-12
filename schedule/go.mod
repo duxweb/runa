@@ -3,7 +3,8 @@ module github.com/duxweb/runa/schedule
 go 1.27.3
 
 require (
-	github.com/duxweb/runa v0.1.5
+	github.com/duxweb/runa v0.1.10-0.20261212042516-3a194d908a07
+	github.com/duxweb/runa/core v0.1.7-0.20261212042506-1692e2c33fa3
 	github.com/duxweb/runa/log v0.1.5
 	github.com/duxweb/runa/task v0.1.5
 	github.com/robfig/cron/v3 v3.0.1

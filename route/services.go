@@ -95,3 +95,16 @@ func typeKeyFromType(typ reflect.Type) string {
 	}
 	return typ.PkgPath() + "." + typ.Name()
 }
+
+// LookupService looks up an exact concrete service type during module boot
+// without copying the service registry or requiring a request context.
+func (registry *Registry) LookupService[T any]() (T, bool) {
+	var zero T
+	if registry == nil {
+		return zero, false
+	}
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	value, ok := registry.servicesByType[reflect.TypeFor[T]()].(T)
+	return value, ok
+}
