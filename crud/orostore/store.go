@@ -474,7 +474,7 @@ func (store *OroStore[Model]) applyFilters(ctx *crud.Context[Model], query *oro.
 			if len(values) == 0 {
 				continue
 			}
-			query = query.Where(field, "in_values", values)
+			query = query.Where(oro.Field(field).In(values...))
 		case filter.BetweenOp:
 			field := store.fieldName(ctx, item.Target)
 			if field == "" {
@@ -482,7 +482,7 @@ func (store *OroStore[Model]) applyFilters(ctx *crud.Context[Model], query *oro.
 			}
 			values := anySlice(item.Value)
 			if len(values) >= 2 {
-				query = query.Where(field, "between", []any{values[0], values[1]})
+				query = query.Where(oro.Field(field).Between(values[0], values[1]))
 			}
 		case filter.SearchOp:
 			fields := store.searchFieldNames(ctx, item)

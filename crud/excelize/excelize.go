@@ -1,6 +1,7 @@
 package excelize
 
 import (
+	"archive/zip"
 	"bytes"
 	"io"
 	"strings"
@@ -11,40 +12,67 @@ import (
 )
 
 func init() {
-	crud.RegisterExportFormat("xlsx", Encode)
+	crud.RegisterStreamExportFormat("xlsx", workbookMIME, streamWorkbook)
 	crud.RegisterImportFormat("xlsx", Decode)
 }
 
-// Encode writes an XLSX workbook from an export table.
+const workbookMIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+// Encode retains the byte-oriented API for callers that already have a table.
 func Encode(table crud.ExportTable) ([]byte, string, error) {
-	file := xlsx.NewFile()
-	defer file.Close()
-	sheet := file.GetSheetName(0)
-	for index, header := range table.Headers {
-		cell, err := xlsx.CoordinatesToCellName(index+1, 1)
-		if err != nil {
-			return nil, "", err
-		}
-		if err := file.SetCellValue(sheet, cell, crud.SafeExportValue(header)); err != nil {
-			return nil, "", err
-		}
-	}
-	for rowIndex, row := range table.Rows {
-		for colIndex, value := range row {
-			cell, err := xlsx.CoordinatesToCellName(colIndex+1, rowIndex+2)
-			if err != nil {
-				return nil, "", err
-			}
-			if err := file.SetCellValue(sheet, cell, crud.SafeExportValue(value)); err != nil {
-				return nil, "", err
-			}
-		}
-	}
 	var buf bytes.Buffer
-	if err := file.Write(&buf); err != nil {
+	if err := streamWorkbook(&buf, func(visit func(crud.ExportTable) error) error { return visit(table) }); err != nil {
 		return nil, "", err
 	}
-	return buf.Bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", nil
+	return buf.Bytes(), workbookMIME, nil
+}
+
+func streamWorkbook(w io.Writer, batches crud.ExportBatches) error {
+	file := xlsx.NewFile()
+	defer file.Close()
+	stream, err := file.NewStreamWriter(file.GetSheetName(0))
+	if err != nil {
+		return err
+	}
+	rowIndex := 0
+	appendRow := func(values []any) error {
+		rowIndex++
+		cell, err := xlsx.CoordinatesToCellName(1, rowIndex)
+		if err != nil {
+			return err
+		}
+		return stream.SetRow(cell, values)
+	}
+	if err := batches(func(table crud.ExportTable) error {
+		if rowIndex == 0 {
+			headers := make([]any, len(table.Headers))
+			for i, header := range table.Headers {
+				headers[i] = crud.SafeExportValue(header)
+			}
+			if err := appendRow(headers); err != nil {
+				return err
+			}
+		}
+		for _, row := range table.Rows {
+			values := make([]any, len(row))
+			for i, val := range row {
+				values[i] = crud.SafeExportValue(val)
+			}
+			if err := appendRow(values); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := stream.Flush(); err != nil {
+		return err
+	}
+	// Excelize otherwise stages the complete archive in WriteToBuffer.
+	// Send the ZIP entries directly to the response or export file instead.
+	file.SetZipWriter(func(io.Writer) xlsx.ZipWriter { return zip.NewWriter(w) })
+	return file.Write(io.Discard)
 }
 
 // Decode reads import rows from an XLSX workbook.

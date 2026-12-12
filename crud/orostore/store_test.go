@@ -551,3 +551,51 @@ func TestModelFieldValueNilEmbeddedPointerDoesNotPanic(t *testing.T) {
 		t.Fatalf("expected invalid reflect.Value for nil embedded pointer, got %#v", got)
 	}
 }
+
+func TestOroStoreListProtocolAndCustomKey(t *testing.T) {
+	db := newTestDB(t)
+	seedUsers(t, db)
+	registry := route.New()
+	builder := crud.New(resource.New(registry.RouteGroup(), "/users").Name("users"), Store[storeUser](db)).
+		Sort("id", "asc").SortFields(crud.SortField{Name: "name", Field: "Name"}).
+		Filters(filter.In[uint64]("ids").Field("ID"), filter.Between[int]("range").Field("Status")).
+		Transform[storeUserOutput](transformStoreUser)
+	params := map[string]bool{}
+	for _, field := range builder.Route(crud.ListAction).SchemaDef.InputFields {
+		params[field.Name] = true
+	}
+	for _, name := range []string{"sort", "name_sort", "ids", "ids[]", "range", "range[]"} {
+		if !params[name] {
+			t.Fatalf("missing list parameter %s", name)
+		}
+	}
+	show := builder.Route(crud.ShowAction).Meta("custom", true)
+	builder.Key("Name")
+	if show != builder.Route(crud.ShowAction) || !show.MetaAs[bool]("custom") || show.SchemaDef.InputFields[0].Name != "Name" {
+		t.Fatal("custom key did not preserve route metadata")
+	}
+	var one storeUserOutput
+	decode(t, request(registry, "GET", "/users/bob", nil), &one)
+	if one.Name != "bob" {
+		t.Fatal(one)
+	}
+	for raw, want := range map[string][]uint64{
+		"ids=2":                      {2},
+		"range=1,1":                  {1},
+		"ids%5B%5D=2":                {2},
+		"sort=-name":                 {2, 1},
+		"ids[]=1&ids[]=2&sort=-name": {2, 1},
+		"sort=unknown,-name,name":    {2, 1},
+		"name_sort=desc":             {2, 1},
+	} {
+		var data struct{ Items []storeUserOutput }
+		decode(t, request(registry, "GET", "/users?"+raw, nil), &data)
+		got := []uint64{}
+		for _, row := range data.Items {
+			got = append(got, row.ID)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %v, want %v", raw, got, want)
+		}
+	}
+}

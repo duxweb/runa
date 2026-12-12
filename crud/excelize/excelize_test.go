@@ -182,3 +182,30 @@ type exportRow struct {
 	ID   string `json:"id" label:"ID"`
 	Name string `json:"name" label:"名称"`
 }
+
+func TestWorkbookStreamsBatchesAndWritesHeadersOnce(t *testing.T) {
+	var buf bytes.Buffer
+	err := streamWorkbook(&buf, func(visit func(crud.ExportTable) error) error {
+		row := []any{0, ""}
+		table := crud.ExportTable{Headers: []string{"ID", "Name"}, Rows: [][]any{row}}
+		for i, name := range []string{"=example", "second", "third"} {
+			row[0], row[1] = i, name
+			if err := visit(table); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workbook, err := xlsx.OpenReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workbook.Close()
+	rows, err := workbook.GetRows(workbook.GetSheetName(0))
+	if err != nil || len(rows) != 4 || rows[0][1] != "Name" || rows[1][1] != "'=example" || rows[2][0] != "1" || rows[3][1] != "third" {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+}
