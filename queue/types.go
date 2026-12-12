@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/duxweb/runa/core"
@@ -67,23 +68,65 @@ type PushMiddleware func(PushHandlerFunc) PushHandlerFunc
 
 // JobMessage is the driver-level serialized queue payload.
 type JobMessage struct {
-	ID             string        `json:"id"`
-	Queue          string        `json:"queue"`
-	Name           string        `json:"name"`
-	Payload        []byte        `json:"payload"`
-	Meta           core.Map      `json:"meta"`
-	Attempt        int           `json:"attempt"`
-	MaxAttempt     int           `json:"max_attempt"`
-	CreatedAt      time.Time     `json:"created_at"`
-	RunAt          time.Time     `json:"run_at"`
-	ReservedUntil  time.Time     `json:"reserved_until"`
-	Timeout        time.Duration `json:"timeout"`
-	RetryDelay     time.Duration `json:"retry_delay"`
-	Unique         string        `json:"unique"`
-	UniqueStrategy string        `json:"unique_strategy"`
-	UniqueTTL      time.Duration `json:"unique_ttl"`
-	LastError      string        `json:"last_error"`
-	UpdatedAt      time.Time     `json:"updated_at"`
+	ReservationToken string        `json:"-"`
+	ID               string        `json:"id"`
+	Queue            string        `json:"queue"`
+	Name             string        `json:"name"`
+	Payload          []byte        `json:"payload"`
+	Meta             core.Map      `json:"meta"`
+	Attempt          int           `json:"attempt"`
+	MaxAttempt       int           `json:"max_attempt"`
+	CreatedAt        time.Time     `json:"created_at"`
+	RunAt            time.Time     `json:"run_at"`
+	ReservedUntil    time.Time     `json:"reserved_until"`
+	Timeout          time.Duration `json:"timeout"`
+	RetryDelay       time.Duration `json:"retry_delay"`
+	Unique           string        `json:"unique"`
+	UniqueStrategy   string        `json:"unique_strategy"`
+	UniqueTTL        time.Duration `json:"unique_ttl"`
+	LastError        string        `json:"last_error"`
+	UpdatedAt        time.Time     `json:"updated_at"`
+}
+
+func cloneMessage(input *JobMessage) *JobMessage {
+	if input == nil {
+		return nil
+	}
+	output := *input
+	output.Payload = append([]byte(nil), input.Payload...)
+	output.Meta = core.CloneMap(input.Meta)
+	return &output
+}
+
+// ForPush prepares a private copy for a queue driver. Existing IDs and
+// scheduled delivery times survive retries. Reservation state never does.
+func (job *JobMessage) ForPush(queueName, idPrefix string, now time.Time) (*JobMessage, error) {
+	if job == nil {
+		return nil, fmt.Errorf("job is required")
+	}
+	if queueName == "" {
+		return nil, fmt.Errorf("queue name is required")
+	}
+	item := cloneMessage(job)
+	item.Queue = queueName
+	item.ReservationToken = ""
+	item.ReservedUntil = time.Time{}
+	item.UniqueStrategy = normalizeUniqueStrategy(item.Unique, item.UniqueStrategy)
+	if item.ID == "" {
+		suffix, err := randomHex(8)
+		if err != nil {
+			return nil, err
+		}
+		item.ID = fmt.Sprintf("%s-%d-%s", idPrefix, now.UnixNano(), suffix)
+	}
+	if item.CreatedAt.IsZero() {
+		item.CreatedAt = now
+	}
+	if item.RunAt.IsZero() {
+		item.RunAt = now
+	}
+	item.UpdatedAt = now
+	return item, nil
 }
 
 // JobQuery filters driver job listing.
@@ -181,4 +224,31 @@ func mergeMap(values ...core.Map) core.Map {
 		}
 	}
 	return output
+}
+
+type reservationKey struct{}
+
+// ReservationContext binds the current claim to Ack, Release, Fail and Renew.
+// Always use it when consuming Driver.Reserve directly. For compatibility,
+// an unbound context is accepted on the first delivery only.
+func (job *JobMessage) ReservationContext(ctx context.Context) context.Context {
+	if job.ReservationToken == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, reservationKey{}, job.ReservationToken)
+}
+
+// ReservationToken returns the reservation identity for driver implementations.
+func ReservationToken(ctx context.Context) string {
+	token, _ := ctx.Value(reservationKey{}).(string)
+	return token
+}
+
+// OwnsReservation checks the current claim while the driver holds its lock.
+func (job *JobMessage) OwnsReservation(ctx context.Context) bool {
+	token := ReservationToken(ctx)
+	if token == "" {
+		return job.Attempt == 1
+	}
+	return token == job.ReservationToken
 }

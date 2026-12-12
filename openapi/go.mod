@@ -3,9 +3,9 @@ module github.com/duxweb/runa/openapi
 go 1.27.3
 
 require (
-	github.com/duxweb/runa v0.1.5
-	github.com/duxweb/runa/core v0.1.5
-	github.com/duxweb/runa/route v0.1.5
+	github.com/duxweb/runa v0.1.10-0.20261212042516-3a194d908a07
+	github.com/duxweb/runa/core v0.1.7-0.20261212042506-1692e2c33fa3
+	github.com/duxweb/runa/route v0.1.8-0.20261212042530-e595ce45775a
 	github.com/duxweb/runa/validate v0.1.5
 )
 

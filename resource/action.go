@@ -34,40 +34,32 @@ func (res *Resource) Delete[Input any, Output any](handler route.TypedHandler[In
 
 // Get registers a typed GET resource action.
 func (res *Resource) Get[Input any, Output any](name string, path string, handler route.TypedHandler[Input, Output]) *route.Route {
-	return res.typed("GET", name, path, handler)
+	return res.HandleTyped("GET", name, path, handler)
 }
 
 // Post registers a typed POST resource action.
 func (res *Resource) Post[Input any, Output any](name string, path string, handler route.TypedHandler[Input, Output]) *route.Route {
-	return res.typed("POST", name, path, handler)
+	return res.HandleTyped("POST", name, path, handler)
 }
 
 // Put registers a typed PUT resource action.
 func (res *Resource) Put[Input any, Output any](name string, path string, handler route.TypedHandler[Input, Output]) *route.Route {
-	return res.typed("PUT", name, path, handler)
+	return res.HandleTyped("PUT", name, path, handler)
 }
 
 // Patch registers a typed PATCH resource action.
 func (res *Resource) Patch[Input any, Output any](name string, path string, handler route.TypedHandler[Input, Output]) *route.Route {
-	return res.typed("PATCH", name, path, handler)
+	return res.HandleTyped("PATCH", name, path, handler)
 }
 
 // DeleteAction registers a typed DELETE resource action.
 func (res *Resource) DeleteAction[Input any, Output any](name string, path string, handler route.TypedHandler[Input, Output]) *route.Route {
-	return res.typed("DELETE", name, path, handler)
+	return res.HandleTyped("DELETE", name, path, handler)
 }
 
-func (res *Resource) typed[Input any, Output any](method string, name string, path string, handler route.TypedHandler[Input, Output]) *route.Route {
-	item := res.route(method, name, path, func(ctx *route.Context) error {
-		input, err := ctx.Input[Input]()
-		if err != nil {
-			return err
-		}
-		output, err := handler(ctx, input)
-		if err != nil {
-			return err
-		}
-		return ctx.RenderOutput(output)
-	})
-	return item.Schema(route.TypedSchema[Input, Output]())
+// HandleTyped registers an action for the selected method with resource defaults.
+func (res *Resource) HandleTyped[Input any, Output any](method string, name string, path string, handler route.TypedHandler[Input, Output]) *route.Route {
+	item := route.HandleTyped(res.group, method, route.JoinPath(res.path, path), handler)
+	res.apply(name, item)
+	return item
 }

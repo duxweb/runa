@@ -3,6 +3,7 @@ package queue
 import (
 	"container/heap"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"sort"
 	"sync"
@@ -39,13 +40,7 @@ func (h pendingHeap) Len() int { return len(h) }
 
 func (h pendingHeap) Less(i, j int) bool {
 	a, b := h[i].msg, h[j].msg
-	if a.RunAt.Equal(b.RunAt) {
-		if a.CreatedAt.Equal(b.CreatedAt) {
-			return a.ID < b.ID
-		}
-		return a.CreatedAt.Before(b.CreatedAt)
-	}
-	return a.RunAt.Before(b.RunAt)
+	return messageBefore(a, b)
 }
 
 func (h pendingHeap) Swap(i, j int) {
@@ -108,23 +103,10 @@ func (driver *memoryDriver) Push(ctx context.Context, queueName string, job *Job
 			delete(driver.unique, key)
 		}
 	}
-	item := cloneMessage(job)
-	item.Queue = queueName
-	item.UniqueStrategy = normalizeUniqueStrategy(item.Unique, item.UniqueStrategy)
-	if item.ID == "" {
-		suffix, err := randomHex(8)
-		if err != nil {
-			return "", err
-		}
-		item.ID = fmt.Sprintf("mem-%d-%s", now.UnixNano(), suffix)
+	item, err := job.ForPush(queueName, "mem", now)
+	if err != nil {
+		return "", err
 	}
-	if item.CreatedAt.IsZero() {
-		item.CreatedAt = now
-	}
-	if item.RunAt.IsZero() {
-		item.RunAt = now
-	}
-	item.UpdatedAt = now
 	driver.enqueuePendingLocked(queueName, item)
 	if key != "" {
 		driver.unique[key] = uniqueLock{id: item.ID, expireAt: uniqueExpireAt(now, item.UniqueTTL)}
@@ -161,7 +143,8 @@ func (driver *memoryDriver) Reserve(ctx context.Context, queueName string, limit
 			break
 		}
 		entry := heap.Pop(h).(*pendingEntry)
-		item := entry.msg
+		item := copyState(entry.msg)
+		item.ReservationToken = rand.Text()
 		delete(pendingBucket, item.ID)
 		item.Attempt++
 		item.ReservedUntil = now.Add(lease)
@@ -183,6 +166,9 @@ func (driver *memoryDriver) Ack(ctx context.Context, queueName string, id string
 	if item == nil {
 		return fmt.Errorf("job %s is not reserved", id)
 	}
+	if !item.OwnsReservation(ctx) {
+		return ErrStaleReservation
+	}
 	delete(driver.reserved[queueName], id)
 	driver.deleteUniqueLocked(item)
 	return nil
@@ -198,6 +184,11 @@ func (driver *memoryDriver) Release(ctx context.Context, queueName string, id st
 	if item == nil {
 		return fmt.Errorf("job %s is not reserved", id)
 	}
+	if !item.OwnsReservation(ctx) {
+		return ErrStaleReservation
+	}
+	item = copyState(item)
+	item.ReservationToken = ""
 	delete(driver.reserved[queueName], id)
 	now := core.Now()
 	item.RunAt = now.Add(delay)
@@ -218,6 +209,11 @@ func (driver *memoryDriver) Fail(ctx context.Context, queueName string, id strin
 	if item == nil {
 		return fmt.Errorf("job %s is not reserved", id)
 	}
+	if !item.OwnsReservation(ctx) {
+		return ErrStaleReservation
+	}
+	item = copyState(item)
+	item.ReservationToken = ""
 	delete(driver.reserved[queueName], id)
 	now := core.Now()
 	item.ReservedUntil = time.Time{}
@@ -241,6 +237,11 @@ func (driver *memoryDriver) Renew(ctx context.Context, queueName string, id stri
 	if item == nil {
 		return nil
 	}
+	if !item.OwnsReservation(ctx) {
+		return ErrStaleReservation
+	}
+	item = copyState(item)
+	driver.reserved[queueName][id] = item
 	now := core.Now()
 	item.ReservedUntil = now.Add(lease)
 	item.UpdatedAt = now
@@ -318,7 +319,7 @@ func (driver *memoryDriver) List(ctx context.Context, queueName string, query Jo
 		return nil, err
 	}
 	driver.mu.Lock()
-	defer driver.mu.Unlock()
+
 	now := core.Now()
 	var items []*JobMessage
 	switch query.State {
@@ -327,32 +328,42 @@ func (driver *memoryDriver) List(ctx context.Context, queueName string, query Jo
 		items = make([]*JobMessage, 0, len(source))
 		for _, entry := range source {
 			if entry.msg.RunAt.After(now) {
-				items = append(items, cloneMessage(entry.msg))
+				items = append(items, entry.msg)
 			}
 		}
 	case StateReserved:
 		source := driver.reserved[queueName]
 		items = make([]*JobMessage, 0, len(source))
 		for _, item := range source {
-			items = append(items, cloneMessage(item))
+			items = append(items, item)
 		}
 	case StateFailed:
 		source := driver.failed[queueName]
 		items = make([]*JobMessage, 0, len(source))
 		for _, item := range source {
-			items = append(items, cloneMessage(item))
+			items = append(items, item)
 		}
 	default:
 		source := driver.pending[queueName]
 		items = make([]*JobMessage, 0, len(source))
 		for _, entry := range source {
 			if !entry.msg.RunAt.After(now) {
-				items = append(items, cloneMessage(entry.msg))
+				items = append(items, entry.msg)
 			}
 		}
 	}
-	sortMessages(items)
-	return paginateMessages(items, query.Page, query.Limit), nil
+	driver.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	page := sortedPage(items, query.Page, query.Limit)
+	result := make([]*JobMessage, 0, len(page))
+	for _, item := range page {
+		msg := cloneMessage(item)
+		msg.ReservationToken = ""
+		result = append(result, msg)
+	}
+	return result, nil
 }
 
 func (driver *memoryDriver) Close(context.Context) error {
@@ -461,6 +472,8 @@ func (driver *memoryDriver) requeueExpiredLocked(queueName string, now time.Time
 			continue
 		}
 		delete(driver.reserved[queueName], id)
+		item = copyState(item)
+		item.ReservationToken = ""
 		item.ReservedUntil = time.Time{}
 		item.RunAt = now
 		item.UpdatedAt = now
@@ -505,26 +518,34 @@ func uniqueKey(queueName string, jobName string, value string) string {
 	return queueName + "\x00" + jobName + "\x00" + value
 }
 
-func cloneMessage(input *JobMessage) *JobMessage {
-	if input == nil {
-		return nil
-	}
+// Published messages are immutable so List can sort a pointer snapshot outside
+// the lock. State changes share the immutable payload and metadata.
+func copyState(input *JobMessage) *JobMessage {
 	output := *input
-	output.Payload = append([]byte(nil), input.Payload...)
-	output.Meta = core.CloneMap(input.Meta)
 	return &output
 }
 
-func sortMessages(items []*JobMessage) {
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].RunAt.Equal(items[j].RunAt) {
-			if items[i].CreatedAt.Equal(items[j].CreatedAt) {
-				return items[i].ID < items[j].ID
-			}
-			return items[i].CreatedAt.Before(items[j].CreatedAt)
-		}
-		return items[i].RunAt.Before(items[j].RunAt)
-	})
+func messageBefore(a, b *JobMessage) bool {
+	if !a.RunAt.Equal(b.RunAt) {
+		return a.RunAt.Before(b.RunAt)
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.Before(b.CreatedAt)
+	}
+	return a.ID < b.ID
+}
+
+type messageHeap []*JobMessage
+
+func (h messageHeap) Len() int           { return len(h) }
+func (h messageHeap) Less(i, j int) bool { return messageBefore(h[i], h[j]) }
+func (h messageHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *messageHeap) Push(v any)        { *h = append(*h, v.(*JobMessage)) }
+func (h *messageHeap) Pop() any {
+	n := len(*h) - 1
+	msg := (*h)[n]
+	*h = (*h)[:n]
+	return msg
 }
 
 func countPendingEntries(items map[string]*pendingEntry, fn func(*JobMessage) bool) int {
@@ -537,20 +558,36 @@ func countPendingEntries(items map[string]*pendingEntry, fn func(*JobMessage) bo
 	return count
 }
 
-func paginateMessages(items []*JobMessage, page int, limit int) []*JobMessage {
-	if limit <= 0 {
+// sortedPage heapifies a snapshot in linear time and extracts only the
+// prefix needed by the requested page. Full exports use a regular sort.
+func sortedPage(items messageHeap, page, limit int) []*JobMessage {
+	if limit <= 0 || limit >= len(items) {
+		if limit > 0 && page > 1 {
+			return nil
+		}
+		sort.Sort(items)
 		return items
 	}
-	if page <= 0 {
-		page = 1
+	page = max(page, 1)
+	if page-1 > len(items)/limit {
+		return nil
 	}
 	start := (page - 1) * limit
 	if start >= len(items) {
 		return nil
 	}
-	end := start + limit
-	if end > len(items) {
-		end = len(items)
+	end := start + min(limit, len(items)-start)
+	if end >= len(items)/2 {
+		sort.Sort(items)
+		return items[start:end]
 	}
-	return items[start:end]
+	heap.Init(&items)
+	for range start {
+		heap.Pop(&items)
+	}
+	result := make([]*JobMessage, 0, end-start)
+	for range end - start {
+		result = append(result, heap.Pop(&items).(*JobMessage))
+	}
+	return result
 }

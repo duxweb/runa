@@ -10,11 +10,9 @@ import (
 	"github.com/duxweb/oro/driver/mysql"
 	"github.com/duxweb/oro/driver/pgsql"
 	"github.com/duxweb/oro/driver/sqlite"
-	runaconfig "github.com/duxweb/runa/config"
 	"github.com/duxweb/runa/core"
 	"github.com/duxweb/runa/database"
 	runlog "github.com/duxweb/runa/log"
-	"github.com/samber/do/v2"
 )
 
 // ConfigReader reads config values used by the Oro driver.
@@ -42,7 +40,7 @@ func (driver driver) Open(ctx context.Context, config database.Config) (database
 	if configPath == "" {
 		configPath = "database.connections." + config.Name
 	}
-	if cfg := configStore(config.App); cfg != nil && configPath != "" {
+	if cfg := config.Store(); cfg != nil && configPath != "" {
 		opts.dialect = cfg.GetString(configPath+".dialect", opts.dialect)
 		opts.dsn = cfg.GetString(configPath+".dsn", opts.dsn)
 		opts.logger = cfg.GetString(configPath+".logger", opts.logger)
@@ -93,22 +91,6 @@ func oroDriver(dialect string, dsn string) orodb.Driver {
 	default:
 		return sqlite.Open(dsn)
 	}
-}
-
-func configStore(app any) *runaconfig.Store {
-	if store, ok := app.(*runaconfig.Store); ok {
-		return store
-	}
-	if withInjector, ok := app.(interface{ Injector() do.Injector }); ok {
-		store, _ := do.Invoke[*runaconfig.Store](withInjector.Injector())
-		return store
-	}
-	if value, ok := app.(interface {
-		Config(...string) *runaconfig.Store
-	}); ok {
-		return value.Config()
-	}
-	return nil
 }
 
 func applyOptions(opts *options, items ...Option) {

@@ -107,3 +107,29 @@ func newCacheTestApp(t *testing.T, provider runaprovider.Provider) *runa.App {
 	}
 	return app
 }
+
+func TestConditionalWriteRespectsExpiration(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := goredis.NewClient(&goredis.Options{Addr: server.Addr()})
+	defer client.Close()
+	store := Driver(client).(*redisStore)
+	for i, want := range []bool{true, false, true} {
+		if i == 2 {
+			server.FastForward(time.Minute)
+		}
+		got, err := store.SetIfAbsent(t.Context(), "visit", []byte("1"), time.Second)
+		if err != nil || got != want {
+			t.Fatalf("attempt %d: got %v, %v", i, got, err)
+		}
+	}
+}
+
+func TestEmptyRedisBatch(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := goredis.NewClient(&goredis.Options{Addr: server.Addr()})
+	defer client.Close()
+	values, missing, err := Driver(client).GetMany(t.Context(), nil)
+	if err != nil || len(values) != 0 || len(missing) != 0 {
+		t.Fatalf("empty batch: values=%v missing=%v err=%v", values, missing, err)
+	}
+}

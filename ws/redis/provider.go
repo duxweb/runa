@@ -2,9 +2,9 @@ package redis
 
 import (
 	"context"
-	"time"
 
 	"github.com/duxweb/runa/config"
+	"github.com/duxweb/runa/internal/redisconfig"
 	runaprovider "github.com/duxweb/runa/provider"
 	"github.com/duxweb/runa/ws"
 	goredis "github.com/redis/go-redis/v9"
@@ -13,7 +13,6 @@ import (
 const (
 	defaultSharedName = "default"
 	defaultConfigPath = "ws.redis"
-	defaultRedisAddr  = "127.0.0.1:6379"
 )
 
 type provider struct {
@@ -39,7 +38,10 @@ func (provider *provider) Register(ctx runaprovider.Context) error {
 	if err != nil {
 		return err
 	}
-	opts := provider.resolve(ctx)
+	opts, err := provider.resolve(ctx)
+	if err != nil {
+		return err
+	}
 	client := opts.client
 	ownsClient := false
 	if client == nil {
@@ -68,41 +70,41 @@ func (provider *provider) Shutdown(ctx context.Context, _ runaprovider.Context) 
 	return provider.client.Close()
 }
 
-func (provider *provider) resolve(ctx runaprovider.Context) options {
+func (provider *provider) resolve(ctx runaprovider.Context) (options, error) {
 	opts := defaultOptions()
 	selector := opts
 	applyOptions(&selector, provider.items...)
 	store, _ := runaprovider.Invoke[*config.Store](ctx)
-	if store != nil {
-		applyRedisConnectionConfig(&opts, readRedisConfig(store, sharedRedisPath(selector.useName)))
-		path := selector.configPath
-		if path == "" {
-			path = defaultConfigPath
-		}
-		applyRedisConfig(&opts, readRedisConfig(store, path))
+	path := selector.configPath
+	if path == "" {
+		path = defaultConfigPath
+	}
+	var item redisConfig
+	if err := opts.Bind(store, selector.useName, path, &item); err != nil {
+		return opts, err
+	}
+	if len(item.Hubs) > 0 {
+		opts.hubs = append([]string(nil), item.Hubs...)
+	}
+	if item.Channel != nil {
+		opts.channel = *item.Channel
+	}
+	if item.PresencePrefix != nil {
+		opts.presencePrefix = *item.PresencePrefix
 	}
 	applyOptions(&opts, provider.items...)
 	normalizeOptions(&opts)
-	return opts
+	return opts, nil
 }
 
 type redisConfig struct {
-	Addr           *string        `toml:"addr"`
-	Username       *string        `toml:"username"`
-	Password       *string        `toml:"password"`
-	DB             *int           `toml:"db"`
-	DialTimeout    *time.Duration `toml:"dial_timeout"`
-	ReadTimeout    *time.Duration `toml:"read_timeout"`
-	WriteTimeout   *time.Duration `toml:"write_timeout"`
-	PoolSize       *int           `toml:"pool_size"`
-	MinIdle        *int           `toml:"min_idle"`
-	Hubs           []string       `toml:"hubs"`
-	Channel        *string        `toml:"channel"`
-	PresencePrefix *string        `toml:"presence_prefix"`
+	Hubs           []string `toml:"hubs"`
+	Channel        *string  `toml:"channel"`
+	PresencePrefix *string  `toml:"presence_prefix"`
 }
 
 func defaultOptions() options {
-	return options{useName: defaultSharedName, addr: defaultRedisAddr, channel: defaultChannel, presencePrefix: defaultPresencePrefix}
+	return options{useName: defaultSharedName, Connection: redisconfig.Connection{Addr: redisconfig.DefaultAddr}, channel: defaultChannel, presencePrefix: defaultPresencePrefix}
 }
 
 func applyOptions(opts *options, items ...Option) {
@@ -117,8 +119,8 @@ func normalizeOptions(opts *options) {
 	if opts.useName == "" {
 		opts.useName = defaultSharedName
 	}
-	if opts.addr == "" {
-		opts.addr = defaultRedisAddr
+	if opts.Addr == "" {
+		opts.Addr = redisconfig.DefaultAddr
 	}
 	if opts.channel == "" {
 		opts.channel = defaultChannel
@@ -128,102 +130,17 @@ func normalizeOptions(opts *options) {
 	}
 }
 
-func readRedisConfig(store *config.Store, path string) redisConfig {
-	var item redisConfig
-	if store == nil || path == "" || !store.Has(path) {
-		return item
-	}
-	_ = store.Bind(path, &item)
-	return item
-}
-
-func applyRedisConnectionConfig(opts *options, item redisConfig) {
-	if item.Addr != nil {
-		opts.addr = *item.Addr
-	}
-	if item.Username != nil {
-		opts.username = *item.Username
-	}
-	if item.Password != nil {
-		opts.password = *item.Password
-	}
-	if item.DB != nil {
-		opts.db = *item.DB
-	}
-	if item.DialTimeout != nil {
-		opts.dialTimeout = *item.DialTimeout
-	}
-	if item.ReadTimeout != nil {
-		opts.readTimeout = *item.ReadTimeout
-	}
-	if item.WriteTimeout != nil {
-		opts.writeTimeout = *item.WriteTimeout
-	}
-	if item.PoolSize != nil {
-		opts.poolSize = *item.PoolSize
-	}
-	if item.MinIdle != nil {
-		opts.minIdle = *item.MinIdle
-	}
-}
-
-func applyRedisConfig(opts *options, item redisConfig) {
-	if item.Addr != nil {
-		opts.addr = *item.Addr
-	}
-	if item.Username != nil {
-		opts.username = *item.Username
-	}
-	if item.Password != nil {
-		opts.password = *item.Password
-	}
-	if item.DB != nil {
-		opts.db = *item.DB
-	}
-	if item.DialTimeout != nil {
-		opts.dialTimeout = *item.DialTimeout
-	}
-	if item.ReadTimeout != nil {
-		opts.readTimeout = *item.ReadTimeout
-	}
-	if item.WriteTimeout != nil {
-		opts.writeTimeout = *item.WriteTimeout
-	}
-	if item.PoolSize != nil {
-		opts.poolSize = *item.PoolSize
-	}
-	if item.MinIdle != nil {
-		opts.minIdle = *item.MinIdle
-	}
-	if len(item.Hubs) > 0 {
-		opts.hubs = append([]string(nil), item.Hubs...)
-	}
-	if item.Channel != nil {
-		opts.channel = *item.Channel
-	}
-	if item.PresencePrefix != nil {
-		opts.presencePrefix = *item.PresencePrefix
-	}
-}
-
-func sharedRedisPath(name string) string {
-	if name == "" || name == defaultSharedName {
-		return "redis"
-	}
-	return "redis." + name
-}
-
 func newClient(opts options) *goredis.Client {
 	return goredis.NewClient(&goredis.Options{
-		Addr:         opts.addr,
-		Username:     opts.username,
-		Password:     opts.password,
-		DB:           opts.db,
-		DialTimeout:  opts.dialTimeout,
-		ReadTimeout:  opts.readTimeout,
-		WriteTimeout: opts.writeTimeout,
-		PoolSize:     opts.poolSize,
-		MinIdleConns: opts.minIdle,
+		Addr:         opts.Addr,
+		Username:     opts.Username,
+		Password:     opts.Password,
+		DB:           opts.DB,
+		DialTimeout:  opts.DialTimeout,
+		ReadTimeout:  opts.ReadTimeout,
+		WriteTimeout: opts.WriteTimeout,
+		PoolSize:     opts.PoolSize,
+		MinIdleConns: opts.MinIdle,
 	})
 }
 

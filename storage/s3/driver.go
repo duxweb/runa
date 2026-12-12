@@ -242,7 +242,7 @@ func (driver *driver) List(ctx context.Context, prefix string, options storage.L
 		list.Items = append(list.Items, storage.FileInfo{
 			Path:         key,
 			Size:         aws.ToInt64(item.Size),
-			ContentType:  contentType(key),
+			ContentType:  storage.InferContentType(key),
 			ETag:         strings.Trim(aws.ToString(item.ETag), `"`),
 			LastModified: aws.ToTime(item.LastModified),
 			Meta:         core.Map{},
@@ -435,13 +435,6 @@ func cleanPrefix(value string) string {
 
 func joinURL(domain string, parts ...string) string {
 	return storage.JoinURL(domain, parts...)
-}
-
-func contentType(name string) string {
-	if value := mime.TypeByExtension(filepath.Ext(name)); value != "" {
-		return value
-	}
-	return core.MIMEOctetStream
 }
 
 func stringMeta(meta core.Map) map[string]string {

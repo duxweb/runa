@@ -9,15 +9,15 @@ import (
 
 func TestRouteSkipPermissionRejectsNonBoolCanMeta(t *testing.T) {
 	strRoute := &route.Route{MetaData: core.Map{"can": "users.view"}}
-	if routeSkipPermission(strRoute) {
+	if strRoute.SkipsPermission() {
 		t.Fatal("non-bool Meta(\"can\", string) must not bypass permission checks")
 	}
 	trueRoute := &route.Route{MetaData: core.Map{"can": true}}
-	if routeSkipPermission(trueRoute) {
+	if trueRoute.SkipsPermission() {
 		t.Fatal("Meta(\"can\", true) must not skip permission checks")
 	}
 	falseRoute := &route.Route{MetaData: core.Map{"can": false}}
-	if !routeSkipPermission(falseRoute) {
+	if !falseRoute.SkipsPermission() {
 		t.Fatal("Meta(\"can\", false) should skip permission checks")
 	}
 }

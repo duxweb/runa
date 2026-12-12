@@ -131,8 +131,59 @@ func TestUnitRestartDoesNotDoubleCloseDone(t *testing.T) {
 func TestRenewLeaseStopRace(t *testing.T) {
 	driver := MemoryDriver()
 	for range 50 {
-		stop := renewLease(context.Background(), driver, "default", "job-1", 2*time.Millisecond)
+		_, stop := renewLease(context.Background(), driver, "default", "job-1", 2*time.Millisecond)
 		go stop()
 		stop()
+	}
+}
+
+type lostLeaseDriver struct {
+	Driver
+	err error
+}
+
+func (d lostLeaseDriver) Renew(context.Context, string, string, time.Duration) error {
+	return d.err
+}
+
+func TestRenewalFailureCancelsJobAndPreventsSuccess(t *testing.T) {
+	registry := New()
+	registry.Worker("default", Lease(60*time.Millisecond))
+	registry.Job[memoryPayload]("work", func(ctx context.Context, _ *Job[memoryPayload]) error {
+		<-ctx.Done()
+		return nil
+	})
+	worker, err := registry.worker("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("reservation lost")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	msg := &JobMessage{ID: "a", Name: "work", Queue: "default", Payload: []byte("{}")}
+	err = NewUnit(registry, "default").execute(ctx, worker, msg, lostLeaseDriver{err: failure})
+	if !errors.Is(err, failure) {
+		t.Fatalf("renewal failure lost: %v", err)
+	}
+}
+
+func TestReserveSlotsSkipsCanceledPoll(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if slots := reserveSlots(ctx, make(chan struct{}, 2), 2); slots != 0 {
+		t.Fatalf("reserved %d slots after cancellation", slots)
+	}
+}
+
+func TestJobForPushResetsPrivateReservation(t *testing.T) {
+	now := time.Now()
+	job := &JobMessage{ReservationToken: "old", ReservedUntil: now, Unique: "id", RunAt: now.Add(time.Minute), Payload: []byte("one")}
+	item, err := job.ForPush("jobs", "test", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.Payload[0] = 'x'
+	if item.ID == "" || item.ReservationToken != "" || !item.ReservedUntil.IsZero() || !item.RunAt.Equal(job.RunAt) || item.UniqueStrategy != string(UniqueStrategyUntilDone) || job.ID != "" || string(job.Payload) != "one" || job.ReservationToken != "old" {
+		t.Fatalf("original=%+v prepared=%+v", job, item)
 	}
 }

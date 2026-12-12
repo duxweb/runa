@@ -17,7 +17,7 @@ func TestResourceRegistersNamedActions(t *testing.T) {
 	group := route.NewGroup(registry, "/admin").Name("admin")
 	users := New(group, "/users").
 		Name("system.user").
-		Summary("用户").
+		Summary("users").
 		Tags("User").
 		Doc("admin").
 		Meta("permission", "system.user")
@@ -39,7 +39,7 @@ func TestResourceRegistersNamedActions(t *testing.T) {
 	if permission := users.Permission("list"); permission != routes[0].RouteName {
 		t.Fatalf("permission = %q, route name = %q", permission, routes[0].RouteName)
 	}
-	if routes[0].SummaryText != "用户列表" {
+	if routes[0].SummaryText != "List users" {
 		t.Fatalf("summary = %q", routes[0].SummaryText)
 	}
 	if len(routes[0].DocNames) != 1 || routes[0].DocNames[0] != "admin" {

@@ -64,6 +64,9 @@ func (store *redisStore) Get(ctx context.Context, key string) ([]byte, bool, err
 }
 
 func (store *redisStore) GetMany(ctx context.Context, keys []string) (map[string][]byte, []string, error) {
+	if len(keys) == 0 {
+		return map[string][]byte{}, []string{}, nil
+	}
 	ctx = core.NormalizeContext(ctx)
 	redisKeys := make([]string, 0, len(keys))
 	for _, key := range keys {
@@ -185,3 +188,14 @@ func (store *redisStore) Stats(context.Context) cache.Stats {
 }
 
 func (store *redisStore) key(key string) string { return store.options.Prefix + key }
+
+func (store *redisStore) SetIfAbsent(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
+	if ttl <= 0 {
+		ttl = store.options.TTL
+	}
+	stored, err := store.client.SetNX(core.NormalizeContext(ctx), store.key(key), value, ttl).Result()
+	if stored {
+		store.set.Add(1)
+	}
+	return stored, err
+}

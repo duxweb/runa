@@ -52,7 +52,7 @@ func Permission(checkers ...auth.PermissionChecker) route.Middleware {
 	}
 	return func(next route.Handler) route.Handler {
 		return func(ctx *route.Context) error {
-			if routeSkipPermission(ctx.Route()) {
+			if ctx.Route().SkipsPermission() {
 				return next(ctx)
 			}
 			id := routeID(ctx.Route())
@@ -77,7 +77,7 @@ func Permission(checkers ...auth.PermissionChecker) route.Middleware {
 func PermissionInfo(routes []*route.Route) []auth.PermissionInfo {
 	items := []auth.PermissionInfo{}
 	for _, item := range routes {
-		if item == nil || routeSkipPermission(item) {
+		if item == nil || item.SkipsPermission() {
 			continue
 		}
 		id := routeID(item)
@@ -102,7 +102,7 @@ func PermissionInfo(routes []*route.Route) []auth.PermissionInfo {
 func authMiddleware(optional bool, names ...string) route.Middleware {
 	return func(next route.Handler) route.Handler {
 		return func(ctx *route.Context) error {
-			if routeSkipAuth(ctx.Route()) {
+			if ctx.Route().SkipsAuth() {
 				return next(ctx)
 			}
 			mode := routeAuthMode(ctx.Route())
@@ -221,27 +221,11 @@ func permissionChecker(ctx *route.Context) auth.PermissionChecker {
 	return registry.Checker()
 }
 
-func routeSkipAuth(item *route.Route) bool {
-	if item == nil || item.MetaData == nil {
-		return false
-	}
-	value, ok := item.MetaData["auth"].(bool)
-	return ok && !value
-}
-
 func routeAuthMode(item *route.Route) string {
 	if item == nil {
 		return ""
 	}
 	return item.MetaAs[string]("auth")
-}
-
-func routeSkipPermission(item *route.Route) bool {
-	if item == nil || item.MetaData == nil {
-		return false
-	}
-	value, ok := item.MetaData["can"].(bool)
-	return ok && !value
 }
 
 func routeID(item *route.Route) string {

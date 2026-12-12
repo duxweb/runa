@@ -2,7 +2,7 @@ package redis
 
 import (
 	"context"
-	"strconv"
+	"errors"
 	"time"
 
 	"github.com/duxweb/runa/core"
@@ -45,29 +45,40 @@ func (store *redisStore) Name() string {
 	return "redis"
 }
 
+// Allocate the fencing number before publishing the lease in the same
+// Redis operation. A stalled client cannot acquire a newer fence after expiry.
+var acquireScript = goredis.NewScript(`
+if redis.call('EXISTS', KEYS[1]) ~= 0 then return '0' end
+if redis.call('INCR', KEYS[2]) <= 0 then return redis.error_reply('invalid lock fence') end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+return redis.call('GET', KEYS[2])
+`)
+
 func (store *redisStore) Try(ctx context.Context, key string, token string, ttl time.Duration) (lock.State, bool, error) {
 	ctx = core.NormalizeContext(ctx)
 	redisKey := store.key(key)
-	ok, err := store.client.SetNX(ctx, redisKey, token, ttl).Result()
-	if err != nil || !ok {
-		return lock.State{}, ok, err
+	if ttl <= 0 {
+		return lock.State{}, false, errors.New("lock: positive TTL required")
 	}
-	fencing, err := store.client.Incr(ctx, redisKey+":fencing").Result()
-	if err != nil {
-		_ = store.Release(ctx, key, token)
+	started := core.Now()
+	fencing, err := acquireScript.Run(ctx, store.client, []string{redisKey, redisKey + ":fencing"}, token, max(1, ttl.Milliseconds())).Int64()
+	if err != nil || fencing == 0 {
 		return lock.State{}, false, err
 	}
 	return lock.State{
 		Key:       key,
 		Token:     token,
 		Fencing:   uint64(fencing),
-		ExpiresAt: core.Now().Add(ttl),
+		ExpiresAt: started.Add(ttl),
 	}, true, nil
 }
 
 func (store *redisStore) Renew(ctx context.Context, key string, token string, ttl time.Duration) error {
 	ctx = core.NormalizeContext(ctx)
-	result, err := store.client.Eval(ctx, renewScript, []string{store.key(key)}, token, strconv.FormatInt(ttl.Milliseconds(), 10)).Int()
+	if ttl <= 0 {
+		return errors.New("lock: positive TTL required")
+	}
+	result, err := store.client.Eval(ctx, renewScript, []string{store.key(key)}, token, max(1, ttl.Milliseconds())).Int()
 	if err != nil {
 		return err
 	}

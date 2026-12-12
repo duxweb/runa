@@ -6,12 +6,10 @@ import (
 	"log/slog"
 	"time"
 
-	runaconfig "github.com/duxweb/runa/config"
 	"github.com/duxweb/runa/core"
 	"github.com/duxweb/runa/database"
 	runlog "github.com/duxweb/runa/log"
 	goredis "github.com/redis/go-redis/v9"
-	"github.com/samber/do/v2"
 )
 
 // ConfigReader reads config values used by the Redis driver.
@@ -39,7 +37,7 @@ func (driver driver) Open(ctx context.Context, config database.Config) (database
 	if configPath == "" {
 		configPath = "database.connections." + config.Name
 	}
-	if cfg := configStore(config.App); cfg != nil && configPath != "" {
+	if cfg := config.Store(); cfg != nil && configPath != "" {
 		opts.addr = cfg.GetString(configPath+".addr", opts.addr)
 		opts.username = cfg.GetString(configPath+".username", opts.username)
 		opts.password = cfg.GetString(configPath+".password", opts.password)
@@ -78,22 +76,6 @@ func (driver driver) Open(ctx context.Context, config database.Config) (database
 		slog.String("addr", opts.addr),
 	)
 	return db, nil
-}
-
-func configStore(app any) *runaconfig.Store {
-	if store, ok := app.(*runaconfig.Store); ok {
-		return store
-	}
-	if withInjector, ok := app.(interface{ Injector() do.Injector }); ok {
-		store, _ := do.Invoke[*runaconfig.Store](withInjector.Injector())
-		return store
-	}
-	if value, ok := app.(interface {
-		Config(...string) *runaconfig.Store
-	}); ok {
-		return value.Config()
-	}
-	return nil
 }
 
 func applyOptions(opts *options, items ...Option) {

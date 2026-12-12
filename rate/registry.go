@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/duxweb/runa/config"
@@ -67,7 +69,28 @@ func (registry *Registry) Of(name string) (Limiter, error) {
 		}
 		return nil, fmt.Errorf("rate limiter %s is not registered", name)
 	}
-	rule := item.rule
+	return registry.resolve(item.rule)
+}
+
+// ForRule binds a transient rule to an existing driver without retaining the
+// rule in the registry. Use a stable name for a given key space and algorithm.
+func (registry *Registry) ForRule(rule Rule) (Limiter, error) {
+	rule.Name = strings.TrimSpace(rule.Name)
+	if rule.Driver == "" {
+		rule.Driver = DefaultDriver
+	}
+	switch rule.Algorithm {
+	case "", AlgorithmFixedWindow, AlgorithmSlidingWindow, AlgorithmTokenBucket:
+	default:
+		return nil, fmt.Errorf("rate %s has unknown algorithm %q", rule.Name, rule.Algorithm)
+	}
+	if rule.Burst < 0 {
+		return nil, fmt.Errorf("rate %s burst must be non-negative", rule.Name)
+	}
+	return registry.resolve(rule)
+}
+
+func (registry *Registry) resolve(rule Rule) (Limiter, error) {
 	driver := registry.base.Driver(rule.Driver)
 	if driver == nil {
 		return nil, fmt.Errorf("rate driver %s is not registered", rule.Driver)
@@ -118,4 +141,28 @@ func (registry *Registry) Close(ctx context.Context) error {
 // Shutdown closes all rate drivers when managed by DI.
 func (registry *Registry) Shutdown(ctx context.Context) error {
 	return registry.Close(ctx)
+}
+
+// AllowMinute enforces a UTC calendar-minute budget. A registered rule of
+// the same name selects the driver, while the caller supplies the live limit.
+func (registry *Registry) AllowMinute(ctx context.Context, name string, limit int, now time.Time, keys ...string) (Result, error) {
+	name = strings.TrimSpace(name)
+	rule, _ := registry.Rule(name)
+	limiter, err := registry.ForRule(Rule{Name: name, Driver: rule.Driver, Algorithm: AlgorithmFixedWindow, Limit: limit, Window: time.Minute})
+	if err != nil {
+		return Result{}, err
+	}
+	minute := now.UTC().Truncate(time.Minute)
+	parts := append([]string{"minute", strconv.FormatInt(minute.Unix()/60, 10)}, keys...)
+	result, err := limiter.Allow(ctx, parts...)
+	if err != nil {
+		return Result{}, err
+	}
+	result.ResetAt = minute.Add(time.Minute)
+	if !result.Allowed {
+		result.RetryAfter = result.ResetAt.Sub(now)
+	} else {
+		result.RetryAfter = 0
+	}
+	return result, nil
 }

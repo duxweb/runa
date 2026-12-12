@@ -50,6 +50,9 @@ func (res *Resource) Name(name string) *Resource {
 // NameValue returns the resource name.
 func (res *Resource) NameValue() string { return res.name }
 
+// ActionName returns the permission suffix before the route group prefix.
+func (res *Resource) ActionName(action string) string { return joinName(res.name, action) }
+
 // Permission returns the full route name used for an action permission.
 func (res *Resource) Permission(action string) string {
 	if res.group == nil {
@@ -113,12 +116,14 @@ func (res *Resource) Meta(key string, value any) *Resource {
 
 // SkipAuth marks resource routes as skipping auth middleware.
 func (res *Resource) SkipAuth() *Resource {
+	delete(res.flags, "optional_auth")
 	res.flags["skip_auth"] = true
 	return res
 }
 
 // OptionalAuth marks resource routes as optional auth.
 func (res *Resource) OptionalAuth() *Resource {
+	delete(res.flags, "skip_auth")
 	res.flags["optional_auth"] = true
 	return res
 }
@@ -140,7 +145,8 @@ func (res *Resource) ApplyTo(action string, item *route.Route) {
 	res.apply(action, item)
 }
 
-func (res *Resource) route(method string, action string, path string, handler route.Handler) *route.Route {
+// Handle registers an untyped action with the same metadata as typed actions.
+func (res *Resource) Handle(method string, action string, path string, handler route.Handler) *route.Route {
 	fullPath := route.JoinPath(res.path, path)
 	item := res.group.Handle(method, fullPath, handler)
 	res.apply(action, item)
@@ -148,7 +154,7 @@ func (res *Resource) route(method string, action string, path string, handler ro
 }
 
 func (res *Resource) apply(action string, item *route.Route) {
-	name := joinName(res.name, action)
+	name := res.ActionName(action)
 	if name != "" {
 		item.Name(name)
 	}
@@ -182,6 +188,16 @@ func (res *Resource) apply(action string, item *route.Route) {
 	for key, value := range res.flags {
 		item.Meta(key, value)
 	}
+	// Keep legacy flags for introspection and use the canonical route metadata
+	// consumed by authentication, permission discovery and process plugins.
+	if res.flags["skip_auth"] == true {
+		item.SkipAuth()
+	} else if res.flags["optional_auth"] == true {
+		item.OptionalAuth()
+	}
+	if res.flags["skip_permission"] == true {
+		item.SkipPermission()
+	}
 	item.Meta("resource", res.name)
 	item.Meta("action", action)
 	res.routes[action] = item
@@ -190,27 +206,27 @@ func (res *Resource) apply(action string, item *route.Route) {
 func defaultSummary(summary string, action string) string {
 	switch action {
 	case "list":
-		return summary + "列表"
+		return "List " + summary
 	case "show":
-		return summary + "详情"
+		return "Show " + summary
 	case "create":
-		return "创建" + summary
+		return "Create " + summary
 	case "edit":
-		return "编辑" + summary
+		return "Edit " + summary
 	case "store":
-		return "保存" + summary
+		return "Save " + summary
 	case "delete":
-		return "删除" + summary
-	case "batch":
-		return "批量操作" + summary
-	case "import":
-		return "导入" + summary
-	case "export":
-		return "导出" + summary
+		return "Delete " + summary
 	case "restore":
-		return "恢复" + summary
+		return "Restore " + summary
 	case "destroy":
-		return "彻底删除" + summary
+		return "Permanently delete " + summary
+	case "import":
+		return "Import " + summary
+	case "export":
+		return "Export " + summary
+	case "batch":
+		return "Batch update " + summary
 	default:
 		return summary
 	}

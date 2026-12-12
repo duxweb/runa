@@ -12,15 +12,13 @@ import (
 
 	"github.com/duxweb/runa/core"
 	"github.com/duxweb/runa/host"
+	"github.com/duxweb/runa/internal/lease"
 	runlog "github.com/duxweb/runa/log"
 )
 
 // Work starts a worker and blocks until ctx is canceled.
 func (registry *Registry) Work(ctx context.Context, name string) error {
 	ctx = core.NormalizeContext(ctx)
-	if _, err := registry.worker(name); err != nil {
-		return err
-	}
 	unit := NewUnit(registry, name)
 	if err := unit.Start(ctx); err != nil {
 		return err
@@ -52,29 +50,32 @@ func (unit *Unit) Name() string { return "queue:" + unit.name }
 func (unit *Unit) Start(ctx context.Context) error {
 	ctx = core.NormalizeContext(ctx)
 	unit.mu.Lock()
-	if unit.status == host.Running || unit.status == host.Starting {
-		unit.mu.Unlock()
+	defer unit.mu.Unlock()
+	if unit.status == host.Running {
 		return nil
 	}
-	unit.status = host.Starting
-	unit.mu.Unlock()
-
-	if _, err := unit.registry.worker(unit.name); err != nil {
-		unit.setStatus(host.Failed)
+	if unit.done != nil {
+		select {
+		case <-unit.done:
+		default:
+			return errors.New("queue worker is still stopping")
+		}
+	}
+	worker, err := unit.registry.worker(unit.name)
+	if err != nil {
+		unit.status = host.Failed
 		return err
 	}
 
 	jobCtx, jobCancel := context.WithCancel(ctx)
 	pollCtx, pollCancel := context.WithCancel(jobCtx)
 	done := make(chan struct{})
-	unit.mu.Lock()
 	unit.done = done
 	unit.pollCancel = pollCancel
 	unit.jobCancel = jobCancel
 	unit.status = host.Running
-	unit.mu.Unlock()
 
-	go unit.loop(pollCtx, jobCtx, done)
+	go unit.loop(pollCtx, jobCtx, done, worker)
 	return nil
 }
 
@@ -82,6 +83,9 @@ func (unit *Unit) Start(ctx context.Context) error {
 func (unit *Unit) Drain(ctx context.Context) error {
 	unit.mu.Lock()
 	pollCancel := unit.pollCancel
+	if unit.status == host.Running {
+		unit.status = host.Draining
+	}
 	unit.mu.Unlock()
 	if pollCancel != nil {
 		pollCancel()
@@ -116,13 +120,13 @@ func (unit *Unit) Stop(ctx context.Context) error {
 			if jobCancel != nil {
 				jobCancel()
 			}
-			unit.setStatus(host.Failed)
+			unit.setStatus(done, host.Failed)
 			return ctx.Err()
 		}
 	} else if jobCancel != nil {
 		jobCancel()
 	}
-	unit.setStatus(host.Stopped)
+	unit.setStatus(done, host.Stopped)
 	return nil
 }
 
@@ -133,15 +137,15 @@ func (unit *Unit) Status() host.Status {
 	return unit.status
 }
 
-func (unit *Unit) loop(pollCtx context.Context, jobCtx context.Context, done chan struct{}) {
-	defer close(done)
-	defer unit.setStatus(host.Stopped)
+func (unit *Unit) loop(pollCtx context.Context, jobCtx context.Context, done chan struct{}, worker workerEntry) {
+	defer func() {
+		unit.mu.Lock()
+		defer unit.mu.Unlock()
+		unit.jobCancel()
+		unit.status = host.Stopped
+		close(done)
+	}()
 
-	worker, err := unit.registry.worker(unit.name)
-	if err != nil {
-		unit.setStatus(host.Failed)
-		return
-	}
 	instance := unit.instance(worker)
 	stateDrivers := unit.stateDrivers(worker)
 	for _, driver := range stateDrivers {
@@ -156,25 +160,23 @@ func (unit *Unit) loop(pollCtx context.Context, jobCtx context.Context, done cha
 	var bgWait sync.WaitGroup
 	defer bgWait.Wait()
 
-	heartbeatDone := make(chan struct{})
-	bgWait.Add(1)
-	go func() {
-		defer bgWait.Done()
-		unit.heartbeat(jobCtx, stateDrivers, instance.ID, heartbeatDone)
-	}()
-	defer close(heartbeatDone)
+	if len(stateDrivers) > 0 {
+		heartbeatCtx, stopHeartbeat := context.WithCancel(jobCtx)
+		defer stopHeartbeat()
+		bgWait.Go(func() {
+			periodic(heartbeatCtx, 10*time.Second, func() {
+				for _, driver := range stateDrivers {
+					_ = driver.Heartbeat(heartbeatCtx, instance.ID)
+				}
+			})
+		})
+	}
 
 	sem := make(chan struct{}, worker.options.Concurrency)
 	var wait sync.WaitGroup
 	defer wait.Wait()
-	queueNames := unit.registry.workerQueueNames(worker.name)
-	sweepDone := make(chan struct{})
-	bgWait.Add(1)
-	go func() {
-		defer bgWait.Done()
-		unit.sweep(pollCtx, queueNames, sweepDone)
-	}()
-	defer close(sweepDone)
+	queueNames := instance.Queues
+	bgWait.Go(func() { unit.sweep(pollCtx, queueNames) })
 
 	for {
 		select {
@@ -190,7 +192,10 @@ func (unit *Unit) loop(pollCtx context.Context, jobCtx context.Context, done cha
 				return
 			}
 			messages, driver, err := unit.reserve(pollCtx, queueName, free, worker.options.Lease)
-			if err != nil || len(messages) == 0 {
+			if err != nil && len(messages) > 0 {
+				queueLogger().WarnContext(pollCtx, "queue returned a partial reservation", "queue", queueName, "err", err)
+			}
+			if len(messages) == 0 {
 				releaseSlots(sem, free)
 				continue
 			}
@@ -234,9 +239,10 @@ func (unit *Unit) reserve(ctx context.Context, queueName string, limit int, leas
 func (unit *Unit) run(ctx context.Context, worker workerEntry, message *JobMessage, driver Driver) {
 	stats := unit.registry.workerStats(worker.name)
 	stats.processed.Add(1)
+	reservation := message.ReservationContext(context.Background())
 	err := unit.execute(ctx, worker, message, driver)
 	if err == nil {
-		if ackErr := driver.Ack(context.Background(), message.Queue, message.ID); ackErr != nil {
+		if ackErr := driver.Ack(reservation, message.Queue, message.ID); ackErr != nil {
 			stats.failed.Add(1)
 			queueLogger().ErrorContext(ctx, "queue job ack failed", "worker", worker.name, "queue", message.Queue, "job", message.Name, "id", message.ID, "attempt", message.Attempt, "err", ackErr)
 		} else {
@@ -249,7 +255,7 @@ func (unit *Unit) run(ctx context.Context, worker workerEntry, message *JobMessa
 		if delay <= 0 {
 			delay = DefaultRetryDelay
 		}
-		if releaseErr := driver.Release(context.Background(), message.Queue, message.ID, delay, err.Error()); releaseErr != nil {
+		if releaseErr := driver.Release(reservation, message.Queue, message.ID, delay, err.Error()); releaseErr != nil {
 			stats.failed.Add(1)
 			queueLogger().ErrorContext(ctx, "queue job retry failed", "worker", worker.name, "queue", message.Queue, "job", message.Name, "id", message.ID, "attempt", message.Attempt, "err", releaseErr)
 			return
@@ -258,7 +264,7 @@ func (unit *Unit) run(ctx context.Context, worker workerEntry, message *JobMessa
 		queueLogger().WarnContext(ctx, "queue job failed; retry scheduled", "worker", worker.name, "queue", message.Queue, "job", message.Name, "id", message.ID, "attempt", message.Attempt, "max_attempt", message.MaxAttempt, "retry_delay", delay, "err", err)
 		return
 	}
-	if failErr := driver.Fail(context.Background(), message.Queue, message.ID, err.Error()); failErr != nil {
+	if failErr := driver.Fail(reservation, message.Queue, message.ID, err.Error()); failErr != nil {
 		stats.failed.Add(1)
 		queueLogger().ErrorContext(ctx, "queue job fail mark failed", "worker", worker.name, "queue", message.Queue, "job", message.Name, "id", message.ID, "attempt", message.Attempt, "err", failErr)
 		return
@@ -284,11 +290,23 @@ func (unit *Unit) execute(ctx context.Context, worker workerEntry, message *JobM
 		defer cancel()
 	}
 
-	if worker.options.Lease > 0 {
-		stopRenew := renewLease(jobCtx, driver, message.Queue, message.ID, worker.options.Lease)
-		defer stopRenew()
+	policy, hasPolicy := driver.(interface{ RequiresLeaseRenewal() bool })
+	if worker.options.Lease > 0 && (!hasPolicy || policy.RequiresLeaseRenewal()) {
+		var stopRenew func() error
+		jobCtx, stopRenew = renewLease(message.ReservationContext(jobCtx), driver, message.Queue, message.ID, worker.options.Lease)
+		defer func() {
+			if renewalErr := stopRenew(); renewalErr != nil {
+				err = errors.Join(err, renewalErr)
+			}
+		}()
 	}
-	return call(jobCtx, message)
+	if err := jobCtx.Err(); err != nil {
+		return err
+	}
+	if err := call(jobCtx, message); err != nil {
+		return err
+	}
+	return jobCtx.Err()
 }
 
 func (unit *Unit) instance(worker workerEntry) WorkerInstance {
@@ -327,24 +345,20 @@ func (unit *Unit) stateDrivers(worker workerEntry) []WorkerState {
 	return items
 }
 
-func (unit *Unit) heartbeat(ctx context.Context, drivers []WorkerState, id string, done <-chan struct{}) {
-	ticker := time.NewTicker(10 * time.Second)
+func periodic(ctx context.Context, interval time.Duration, run func()) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-ticker.C:
-			for _, driver := range drivers {
-				_ = driver.Heartbeat(ctx, id)
-			}
-		case <-done:
-			return
 		case <-ctx.Done():
 			return
+		case <-ticker.C:
+			run()
 		}
 	}
 }
 
-func (unit *Unit) sweep(ctx context.Context, queueNames []string, done <-chan struct{}) {
+func (unit *Unit) sweep(ctx context.Context, queueNames []string) {
 	retentions := make(map[string]time.Duration, len(queueNames))
 	interval := time.Minute
 	for _, queueName := range queueNames {
@@ -360,21 +374,7 @@ func (unit *Unit) sweep(ctx context.Context, queueNames []string, done <-chan st
 	if len(retentions) == 0 {
 		return
 	}
-	if interval <= 0 {
-		interval = time.Minute
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			unit.purgeFailed(ctx, retentions, interval)
-		case <-done:
-			return
-		case <-ctx.Done():
-			return
-		}
-	}
+	periodic(ctx, interval, func() { unit.purgeFailed(ctx, retentions, interval) })
 }
 
 func (unit *Unit) purgeFailed(ctx context.Context, retentions map[string]time.Duration, lockTTL time.Duration) {
@@ -408,10 +408,12 @@ func (unit *Unit) purgeFailed(ctx context.Context, retentions map[string]time.Du
 	}
 }
 
-func (unit *Unit) setStatus(status host.Status) {
+func (unit *Unit) setStatus(done chan struct{}, status host.Status) {
 	unit.mu.Lock()
 	defer unit.mu.Unlock()
-	unit.status = status
+	if unit.done == done {
+		unit.status = status
+	}
 }
 
 func queueLogger() *slog.Logger {
@@ -419,6 +421,9 @@ func queueLogger() *slog.Logger {
 }
 
 func reserveSlots(ctx context.Context, sem chan struct{}, limit int) int {
+	if ctx.Err() != nil {
+		return 0
+	}
 	free := 0
 	for free < limit {
 		select {
@@ -445,45 +450,13 @@ func releaseSlots(sem chan struct{}, count int) {
 	}
 }
 
-func renewLease(ctx context.Context, driver Driver, queueName string, id string, lease time.Duration) func() {
-	interval := lease / 2
-	if interval <= 0 {
-		interval = time.Second
-	}
-	var mu sync.Mutex
-	stopped := false
-	var timer *time.Timer
-	var renew func()
-	renew = func() {
-		mu.Lock()
-		if stopped {
-			mu.Unlock()
-			return
+func renewLease(ctx context.Context, driver Driver, queueName string, id string, ttl time.Duration) (context.Context, func() error) {
+	return lease.Maintain(ctx, time.Now(), ttl, func(work context.Context) error {
+		err := driver.Renew(work, queueName, id, ttl)
+		// Broker-managed reservations do not use a renewable lease.
+		if errors.Is(err, ErrUnsupported) {
+			return nil
 		}
-		mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-		_ = driver.Renew(ctx, queueName, id, lease)
-		mu.Lock()
-		defer mu.Unlock()
-		if !stopped {
-			timer = time.AfterFunc(interval, renew)
-		}
-	}
-	mu.Lock()
-	if !stopped {
-		timer = time.AfterFunc(interval, renew)
-	}
-	mu.Unlock()
-	return func() {
-		mu.Lock()
-		defer mu.Unlock()
-		stopped = true
-		if timer != nil {
-			timer.Stop()
-		}
-	}
+		return err
+	})
 }

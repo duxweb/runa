@@ -145,7 +145,7 @@ func TestMemoryDriverDelayRetryUniqueRenewAndFail(t *testing.T) {
 	if len(items) != 1 || items[0].LastError != "retry" || items[0].Attempt != 2 {
 		t.Fatalf("retry item = %#v", items)
 	}
-	if err := driver.Fail(ctx, "jobs", id, "failed"); err != nil {
+	if err := driver.Fail(items[0].ReservationContext(ctx), "jobs", id, "failed"); err != nil {
 		t.Fatalf("fail: %v", err)
 	}
 	failed, _ := driver.Count(ctx, "jobs", StateFailed)
@@ -296,11 +296,13 @@ func TestRegistryWorkerRunsJobsAndRetries(t *testing.T) {
 	if err := unit.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	defer unit.Stop(context.Background())
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("job not executed")
+	}
+	if err := unit.Stop(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if attempts != 2 {
 		t.Fatalf("attempts = %d", attempts)
@@ -336,18 +338,13 @@ func TestRegistryWorkerFailsAfterRetries(t *testing.T) {
 	if err := unit.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	defer unit.Stop(context.Background())
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("job not retried")
 	}
-	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
-		info := registry.QueueInfo(ctx)
-		if len(info) > 0 && info[0].Failed == 1 {
-			break
-		}
-		time.Sleep(time.Millisecond)
+	if err := unit.Stop(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if attempts != 2 {
 		t.Fatalf("attempts = %d", attempts)
@@ -687,4 +684,51 @@ func (eventModule) Name() string { return "queue-test-event" }
 func (eventModule) Register(ctx context.Context, _ runaprovider.Context) error {
 	event.Default().On[memoryPayload]("created", func(context.Context, *event.EventOf[memoryPayload]) error { return nil }, event.Queue("default"))
 	return nil
+}
+
+func TestMemoryReservationFencesExpiredClaim(t *testing.T) {
+	d := MemoryDriver()
+	ctx := t.Context()
+	id, err := d.Push(ctx, "jobs", &JobMessage{ID: "job", Payload: []byte("test")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := d.Reserve(ctx, "jobs", 1, time.Nanosecond)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("first: %v %v", first, err)
+	}
+	time.Sleep(time.Millisecond)
+	second, err := d.Reserve(ctx, "jobs", 1, time.Minute)
+	if err != nil || len(second) != 1 {
+		t.Fatalf("second: %v %v", second, err)
+	}
+	stale := first[0].ReservationContext(ctx)
+	for _, err := range []error{d.Ack(stale, "jobs", id), d.Fail(stale, "jobs", id, "error"), d.Renew(stale, "jobs", id, time.Second), d.Release(stale, "jobs", id, 0, "retry"), d.Ack(ctx, "jobs", id)} {
+		if err != ErrStaleReservation {
+			t.Fatalf("stale reservation: %v", err)
+		}
+	}
+	if err := d.Ack(second[0].ReservationContext(ctx), "jobs", id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMemoryListBoundsAndIsolation(t *testing.T) {
+	d := MemoryDriver()
+	ctx := t.Context()
+	for i := 0; i < 24; i++ {
+		if _, err := d.Push(ctx, "jobs", &JobMessage{ID: fmt.Sprint(i), Payload: []byte("snapshot"), RunAt: time.Unix(int64(i), 0)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if page, err := d.List(ctx, "jobs", JobQuery{Page: int(^uint(0) >> 1), Limit: 20}); err != nil || len(page) != 0 {
+		t.Fatalf("deep page: %v, %v", page, err)
+	}
+	for range 2 {
+		page, err := d.List(ctx, "jobs", JobQuery{Page: 2, Limit: 3})
+		if err != nil || len(page) != 3 || page[0].ID != "3" || string(page[0].Payload) != "snapshot" {
+			t.Fatalf("second page: %v, %v", page, err)
+		}
+		page[0].Payload[0] = '!'
+	}
 }

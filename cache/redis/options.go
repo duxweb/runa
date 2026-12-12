@@ -3,6 +3,7 @@ package redis
 import (
 	"time"
 
+	"github.com/duxweb/runa/internal/redisconfig"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -10,60 +11,52 @@ import (
 type Option func(*options)
 
 type options struct {
-	driverName   string
-	configPath   string
-	useName      string
-	client       *goredis.Client
-	addr         string
-	username     string
-	password     string
-	db           int
-	dialTimeout  time.Duration
-	readTimeout  time.Duration
-	writeTimeout time.Duration
-	poolSize     int
-	minIdle      int
-	prefix       string
-	ttl          time.Duration
+	driverName string
+	configPath string
+	useName    string
+	client     *goredis.Client
+	redisconfig.Connection
+	prefix string
+	ttl    time.Duration
 }
 
 // Client uses an existing Redis client. The driver will not close injected clients.
 func Client(client *goredis.Client) Option { return func(options *options) { options.client = client } }
 
 // Addr sets the Redis server address used when the driver creates its own client.
-func Addr(value string) Option { return func(options *options) { options.addr = value } }
+func Addr(value string) Option { return func(options *options) { options.Addr = value } }
 
 // Auth sets Redis username and password.
 func Auth(username string, password string) Option {
-	return func(options *options) { options.username, options.password = username, password }
+	return func(options *options) { options.Username, options.Password = username, password }
 }
 
 // Password sets Redis password.
-func Password(value string) Option { return func(options *options) { options.password = value } }
+func Password(value string) Option { return func(options *options) { options.Password = value } }
 
 // DB sets Redis logical database index.
-func DB(value int) Option { return func(options *options) { options.db = value } }
+func DB(value int) Option { return func(options *options) { options.DB = value } }
 
 // DialTimeout sets Redis dial timeout.
 func DialTimeout(value time.Duration) Option {
-	return func(options *options) { options.dialTimeout = value }
+	return func(options *options) { options.DialTimeout = value }
 }
 
 // ReadTimeout sets Redis read timeout.
 func ReadTimeout(value time.Duration) Option {
-	return func(options *options) { options.readTimeout = value }
+	return func(options *options) { options.ReadTimeout = value }
 }
 
 // WriteTimeout sets Redis write timeout.
 func WriteTimeout(value time.Duration) Option {
-	return func(options *options) { options.writeTimeout = value }
+	return func(options *options) { options.WriteTimeout = value }
 }
 
 // PoolSize sets Redis connection pool size.
-func PoolSize(value int) Option { return func(options *options) { options.poolSize = value } }
+func PoolSize(value int) Option { return func(options *options) { options.PoolSize = value } }
 
 // MinIdle sets Redis minimum idle connections.
-func MinIdle(value int) Option { return func(options *options) { options.minIdle = value } }
+func MinIdle(value int) Option { return func(options *options) { options.MinIdle = value } }
 
 // Prefix sets Redis cache key prefix.
 func Prefix(value string) Option { return func(options *options) { options.prefix = value } }
