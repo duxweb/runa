@@ -249,3 +249,29 @@ func BenchmarkMemoryStoreHistory(b *testing.B) {
 		}
 	}
 }
+
+func TestHistoryIsolatesTypedConversationParts(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := t.Context()
+	if err := store.Create(ctx, Session{ID: "s", OwnerID: "u"}); err != nil {
+		t.Fatal(err)
+	}
+	parts := []map[string]any{{"type": "context", "items": []map[string]any{{"id": "original"}}}}
+	msg := schema.UserMessage("question")
+	msg.Extra = map[string]any{"parts": parts}
+	if err := store.Append(ctx, "u", "s", msg); err != nil {
+		t.Fatal(err)
+	}
+	parts[0]["items"].([]map[string]any)[0]["id"] = "changed"
+	for range 2 {
+		rows, err := store.History(ctx, "u", "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := rows[0].Value.Extra["parts"].([]map[string]any)[0]["items"].([]map[string]any)[0]
+		if item["id"] != "original" {
+			t.Fatal("metadata aliases a caller-owned value")
+		}
+		item["id"] = "edited history"
+	}
+}

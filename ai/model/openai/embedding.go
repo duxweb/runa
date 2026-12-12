@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/cloudwego/eino/components/embedding"
+	"github.com/duxweb/runa/core"
 )
 
 type checkedEmbedder struct{ embedding.Embedder }
@@ -44,13 +45,11 @@ func (transport orderedEmbeddingTransport) RoundTrip(request *http.Request) (*ht
 		return response, err
 	}
 	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, (64<<20)+1))
+	data, err := core.ReadAllLimit(response.Body, 64<<20)
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > 64<<20 {
-		return nil, errors.New("openai embedding: response exceeds 64 MiB")
-	}
+
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(data, &body); err != nil {
 		return nil, err

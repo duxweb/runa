@@ -81,6 +81,10 @@ crud.New[User, UserQuery](users, userStore).
 
 含义：默认每页 20 条，最大 100 条，默认按 `id desc` 排序，允许按 `name` 排序，允许按 `status` 和 `name` 筛选。
 
+使用 `?sort=-name` 或 `?name_sort=desc` 可按名称降序排列。`sort` 还支持用逗号分隔多个 `SortFields` 中的字段，按传入顺序确定优先级，字段值相同时再使用默认排序。配置 `filter.In[uint64]("ids").Field("ID")` 后，`?ids=1,2` 和 `?ids[]=1&ids[]=2` 均可查询指定记录。
+
+偏移量超过 10,000 时返回 HTTP 400。深度遍历请改用 `Scroll`。转换列表时，可通过 `c.ListModels()` 只读访问当页数据，批量查询关联记录。
+
 ## 输出转换
 
 数据库模型不一定适合直接返回给前端。可以使用 `Transform` 转成输出结构。

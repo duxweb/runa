@@ -231,6 +231,8 @@ queue.RegisterWorker("worker",
 queue.Default().Push(ctx, "default", "report.build", payload, queue.Timeout(2*time.Minute))
 ```
 
+每次领取任务都会生成独立标识，Runa worker 自动传递该标识。直接使用 `Driver.Reserve` 时，调用 `Ack`、`Fail`、`Release`、`Renew` 请传入 `message.ReservationContext(ctx)`。重试时请使用新领取的消息。仅在首次领取且没有歧义时兼容单独传入任务 ID。
+
 ## 任务选项：延迟、去重和元数据
 
 `queue.Push` 可以按单次任务覆盖一部分行为：

@@ -81,6 +81,10 @@ crud.New[User, UserQuery](users, userStore).
 
 This means: default page size 20, maximum 100, default sort by `id desc`, allow sorting by `name`, and allow filtering by `status` and `name`.
 
+Use `?sort=-name` or `?name_sort=desc` to sort by name descending. The `sort` parameter accepts comma-separated names from `SortFields` in priority order. Default fields break ties. With `filter.In[uint64]("ids").Field("ID")`, both `?ids=1,2` and `?ids[]=1&ids[]=2` select the same records.
+
+Offsets above 10,000 return HTTP 400. Use `Scroll` for deep traversal. List transforms can batch related lookups using the read-only page returned by `c.ListModels()`.
+
 ## Output transform
 
 Database models are not always safe or suitable as API responses. Use `Transform` to return output structs.

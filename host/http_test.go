@@ -79,3 +79,38 @@ func TestHTTPServerExplicitStopDoesNotNeedContextCancel(t *testing.T) {
 		t.Fatalf("status = %s, want %s", server.Status(), Stopped)
 	}
 }
+
+func TestHTTPShutdownKeepsStoppingUntilRequestsFinish(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := NewHTTP(HTTPConfig{Addr: "127.0.0.1:0", Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release
+	})})
+	if err := server.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Stop(context.Background())
+	go func() {
+		response, err := http.Get("http://" + server.Addr())
+		if err == nil {
+			response.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("request did not start")
+	}
+	result := make(chan error, 1)
+	go func() { result <- server.Stop(context.Background()) }()
+	<-server.done
+	status := server.Status()
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if status != Stopping {
+		t.Fatalf("status before handler finished = %s", status)
+	}
+}

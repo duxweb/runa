@@ -11,6 +11,18 @@ import (
 	"github.com/duxweb/runa/core"
 )
 
+// DisplayAddr formats wildcard listener addresses for startup banners.
+func DisplayAddr(addr string) string {
+	hostName, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if hostName == "" || hostName == "::" || hostName == "[::]" || hostName == "0.0.0.0" {
+		hostName = "*"
+	}
+	return net.JoinHostPort(hostName, port)
+}
+
 // HTTPConfig configures an HTTP host unit.
 type HTTPConfig struct {
 	Name              string
@@ -97,6 +109,10 @@ func (server *HTTPServer) Start(ctx context.Context) error {
 		server.mu.Unlock()
 		return nil
 	}
+	if server.status == Stopping || server.status == Draining {
+		server.mu.Unlock()
+		return errors.New("http server is still stopping")
+	}
 	server.status = Starting
 	listener, err := net.Listen("tcp", server.addr)
 	if err != nil {
@@ -117,6 +133,7 @@ func (server *HTTPServer) Start(ctx context.Context) error {
 	}
 	server.done = make(chan struct{})
 	server.watch = make(chan struct{})
+	server.err = nil
 	server.status = Running
 	httpServer := server.server
 	done := server.done
@@ -127,6 +144,10 @@ func (server *HTTPServer) Start(ctx context.Context) error {
 		defer close(done)
 		err := httpServer.Serve(listener)
 		server.mu.Lock()
+		if server.server != httpServer || server.status == Stopping {
+			server.mu.Unlock()
+			return
+		}
 		w := server.watch
 		server.watch = nil
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -145,7 +166,7 @@ func (server *HTTPServer) Start(ctx context.Context) error {
 		go func() {
 			select {
 			case <-done:
-				_ = server.Stop(core.DefaultContext())
+				_ = server.stop(core.DefaultContext(), httpServer)
 			case <-watch:
 			}
 		}()
@@ -166,9 +187,17 @@ func (server *HTTPServer) Drain(context.Context) error {
 
 // Stop gracefully shuts down the HTTP server.
 func (server *HTTPServer) Stop(ctx context.Context) error {
+	return server.stop(ctx, nil)
+}
+
+func (server *HTTPServer) stop(ctx context.Context, expected *http.Server) error {
 	ctx = core.NormalizeContext(ctx)
 
 	server.mu.Lock()
+	if expected != nil && expected != server.server {
+		server.mu.Unlock()
+		return nil
+	}
 	if server.status == Stopped || server.status == Created {
 		server.status = Stopped
 		server.mu.Unlock()
@@ -206,6 +235,9 @@ func (server *HTTPServer) Stop(ctx context.Context) error {
 
 	server.mu.Lock()
 	defer server.mu.Unlock()
+	if server.server != httpServer {
+		return err
+	}
 	if err != nil {
 		server.status = Failed
 		server.err = err

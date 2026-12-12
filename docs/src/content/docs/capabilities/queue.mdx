@@ -166,6 +166,8 @@ To share one Redis connection pool across multiple drivers, create the client yo
 
 The Redis client dependency still lives only in Redis driver modules. Importing `queue` alone does not pull `go-redis`.
 
+Redis stores the job, pending index and optional uniqueness marker in one script. Use a distinct job ID for every new job. Reusing an active ID for a different job fails. A matching uniqueness key returns the existing ID. Direct consumers must pass `job.ReservationContext(ctx)` to acknowledge, release, renew or fail that delivery. A stale token cannot modify a replacement reservation. Synchronize worker clocks because queue schedules and lease deadlines use application time.
+
 ## AMQP driver
 
 ```go
@@ -173,11 +175,23 @@ import queueamqp "github.com/duxweb/runa/queue/amqp"
 
 app.Install(
     queue.Provider(queue.RegisterQueue("default", queue.Use("amqp"), queue.Workers("default"))),
-    queueamqp.Provider(queueamqp.URL("amqp://guest:guest@127.0.0.1:5672/"), queueamqp.Exchange("runa")),
+    queueamqp.Provider(queueamqp.URL("amqp://guest:guest@127.0.0.1:5672/"), queueamqp.ConfirmTimeout(10*time.Second)),
 )
 ```
 
 The AMQP driver fits cases that only need publish and consume. It currently does not support `Renew`, `Delete`, `Purge`, `Count`, or `List`, so parts of `queue:list` are limited. Prefer Redis for long-running jobs or for workloads that need complete failed-job inspection.
+
+### Publisher confirmations and redelivery
+
+The driver publishes persistent messages to durable queues with mandatory routing and waits for a positive broker confirmation. The default exchange routes directly to the declared queue. When using `queueamqp.Exchange("runa")`, configure the exchange and its bindings in RabbitMQ before starting workers. The routing key includes the configured queue prefix.
+
+`queueamqp.ConfirmTimeout` or `[queue.amqp].confirm_timeout` sets the wait budget for the publisher slot and broker confirmation. The default is ten seconds. An earlier caller deadline wins. Only one publish per driver can await confirmation at a time. If the broker stalls on a channel operation, callers can time out while that operation retains the publisher slot until the connection recovers or closes.
+
+The worker acknowledges the original delivery only after the retry is confirmed. On an unroutable return, negative acknowledgment, timeout or disconnect, it requests requeue of the original. A lost acknowledgment can produce duplicate deliveries. Make side effects idempotent using a stable business identifier. Configure a broker dead-letter policy to retain exhausted jobs. A terminal rejection without such a policy discards the message. Provision a replacement driver when an injected connection closes permanently.
+
+### Local reliability checks
+
+From the Runa workspace, run `scripts/verify-reliability.sh` with Go and `redis-server` installed. The script starts a temporary, nonpersistent Redis process on a private Unix socket with TCP disabled and removes it on exit. Separate clients exercise shared limits, permit renewal, fencing, uniqueness, and reservation takeover. A scripted AMQP peer exercises the real Go client through a private pipe, including return-before-confirm, denial, timeout, cancellation, and disconnect. This check does not validate a deployed broker's durability or dead-letter policies. The same command runs AI stream cancellation and blocked I/O tests under Go's race detector.
 
 ## Commands
 
@@ -230,6 +244,8 @@ queue.RegisterWorker("worker",
 // A single push can override Timeout
 queue.Default().Push(ctx, "default", "report.build", payload, queue.Timeout(2*time.Minute))
 ```
+
+Each delivery has a separate reservation token. Runa workers supply it automatically. When consuming `Driver.Reserve` directly, pass `message.ReservationContext(ctx)` to `Ack`, `Fail`, `Release`, and `Renew`. Use the newly returned message on each retry. A bare job ID is accepted only on an unambiguous first delivery.
 
 ## Job options: delay, uniqueness, and metadata
 

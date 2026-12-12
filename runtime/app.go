@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"sort"
 	"sync"
@@ -554,7 +553,7 @@ func printServeHosts(writer io.Writer, items []host.Info) {
 				palette.arrow(), palette.reset(),
 				palette.label(), labelWidth, item.Name, palette.reset(),
 				palette.status(item.Status), status, palette.reset(),
-				palette.value(), displayHostAddr(item.Addr), palette.reset(),
+				palette.value(), host.DisplayAddr(item.Addr), palette.reset(),
 			)
 			continue
 		}
@@ -565,17 +564,6 @@ func printServeHosts(writer io.Writer, items []host.Info) {
 		)
 	}
 	fmt.Fprintln(writer)
-}
-
-func displayHostAddr(addr string) string {
-	hostName, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr
-	}
-	if hostName == "" || hostName == "::" || hostName == "[::]" || hostName == "0.0.0.0" {
-		hostName = "*"
-	}
-	return net.JoinHostPort(hostName, port)
 }
 
 type servePalette struct{ enabled bool }

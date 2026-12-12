@@ -1,7 +1,6 @@
 package openai
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,12 +9,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cloudwego/eino/components/embedding"
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 	"github.com/duxweb/runa/ai"
+	"github.com/duxweb/runa/core"
+	"github.com/duxweb/runa/core/sse"
 )
 
 const defaultOpenAIBaseURL = "https://api.openai.com/v1"
@@ -59,6 +61,7 @@ type responsesChatModel struct {
 	model       string
 	maxTokens   *int
 	temperature *float32
+	toolsMu     sync.RWMutex
 	tools       []*schema.ToolInfo
 	client      *http.Client
 }
@@ -66,12 +69,15 @@ type responsesChatModel struct {
 var _ einomodel.ToolCallingChatModel = (*responsesChatModel)(nil)
 
 func (m *responsesChatModel) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
-	cloned := *m
-	cloned.tools = append([]*schema.ToolInfo(nil), tools...)
-	return &cloned, nil
+	return &responsesChatModel{
+		apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, maxTokens: m.maxTokens,
+		temperature: m.temperature, client: m.client, tools: append([]*schema.ToolInfo(nil), tools...),
+	}, nil
 }
 
 func (m *responsesChatModel) BindTools(tools []*schema.ToolInfo) error {
+	m.toolsMu.Lock()
+	defer m.toolsMu.Unlock()
 	m.tools = append([]*schema.ToolInfo(nil), tools...)
 	return nil
 }
@@ -87,19 +93,16 @@ func (m *responsesChatModel) Generate(ctx context.Context, input []*schema.Messa
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := core.ReadAllLimit(resp.Body, 64<<20)
 	if err != nil {
 		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, parseResponsesHTTPError(resp.StatusCode, resp.Status, body)
 	}
 	var payload responsesObject
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("openai-responses: decode response: %w", err)
 	}
-	if payload.Error != nil && payload.Error.Message != "" {
-		return nil, fmt.Errorf("openai-responses: %s", payload.Error.Message)
+	if err := payload.failure(); err != nil {
+		return nil, err
 	}
 	return payload.toMessage(), nil
 }
@@ -113,19 +116,35 @@ func (m *responsesChatModel) Stream(ctx context.Context, input []*schema.Message
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		return nil, parseResponsesHTTPError(resp.StatusCode, resp.Status, body)
-	}
 
 	reader, writer := schema.Pipe[*schema.Message](16)
+	// Send blocks on a full pipe even after the HTTP context ends. Configure
+	// idempotent reader close before publishing it to either goroutine.
+	reader.SetAutomaticClose()
+	work := ctx
+	cancel := func() {}
+	if m.client.Timeout > 0 {
+		work, cancel = context.WithTimeout(ctx, m.client.Timeout)
+	}
+	// Custom transports may only unblock a stalled Read when Body.Close runs.
+	closeBody := sync.OnceFunc(func() { _ = resp.Body.Close() })
+	stop := context.AfterFunc(work, func() { reader.Close(); closeBody() })
+	var terminalErr error
 	go func() {
-		defer resp.Body.Close()
+		defer cancel()
+		defer stop()
+		defer closeBody()
 		defer writer.Close()
 		streamResponsesSSE(resp.Body, writer)
+		terminalErr = context.Cause(work)
 	}()
-	return reader, nil
+	return schema.StreamReaderWithConvert(reader, func(msg *schema.Message) (*schema.Message, error) { return msg, nil }, schema.WithOnEOF(func() (any, error) {
+		// Writer.Close synchronizes the final status with consumers.
+		if terminalErr != nil {
+			return nil, terminalErr
+		}
+		return nil, io.EOF
+	})), nil
 }
 
 func (m *responsesChatModel) doRequest(ctx context.Context, payload map[string]any) (*http.Response, error) {
@@ -141,15 +160,27 @@ func (m *responsesChatModel) doRequest(ctx context.Context, payload map[string]a
 	if m.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+m.apiKey)
 	}
-	return m.client.Do(req)
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return nil, parseResponsesHTTPError(resp.StatusCode, resp.Status, body)
+	}
+	return resp, nil
 }
 
 func (m *responsesChatModel) buildRequest(messages []*schema.Message, stream bool, opts ...einomodel.Option) (map[string]any, error) {
+	m.toolsMu.RLock()
+	tools := m.tools
+	m.toolsMu.RUnlock()
 	options := einomodel.GetCommonOptions(&einomodel.Options{
 		Model:       &m.model,
 		MaxTokens:   m.maxTokens,
 		Temperature: m.temperature,
-		Tools:       m.tools,
+		Tools:       tools,
 	}, opts...)
 
 	modelName := m.model
@@ -275,6 +306,17 @@ type responsesErrorBody struct {
 	Message string `json:"message"`
 }
 
+func (r *responsesObject) failure() error {
+	if r.Error != nil && r.Error.Message != "" {
+		return fmt.Errorf("openai-responses: %s", r.Error.Message)
+	}
+	switch r.Status {
+	case "failed", "incomplete", "cancelled", "canceled":
+		return fmt.Errorf("openai-responses: response %s", r.Status)
+	}
+	return nil
+}
+
 func (r *responsesObject) toMessage() *schema.Message {
 	msg := &schema.Message{Role: schema.Assistant}
 	var textBuf, reasonBuf strings.Builder
@@ -307,45 +349,39 @@ func (r *responsesObject) toMessage() *schema.Message {
 	}
 	msg.Content = textBuf.String()
 	msg.ReasoningContent = reasonBuf.String()
-	meta := &schema.ResponseMeta{FinishReason: "stop"}
-	if len(msg.ToolCalls) > 0 {
-		meta.FinishReason = "tool_calls"
-	}
-	if r.Usage != nil {
-		total := r.Usage.TotalTokens
-		if total == 0 {
-			total = r.Usage.InputTokens + r.Usage.OutputTokens
-		}
-		meta.Usage = &schema.TokenUsage{
-			PromptTokens:     r.Usage.InputTokens,
-			CompletionTokens: r.Usage.OutputTokens,
-			TotalTokens:      total,
-		}
-	}
-	msg.ResponseMeta = meta
+	msg.ResponseMeta = responseMeta(r.Usage, len(msg.ToolCalls) > 0)
 	return msg
 }
 
-func streamResponsesSSE(body io.Reader, writer *schema.StreamWriter[*schema.Message]) {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+func responseMeta(usage *responsesUsage, hasTools bool) *schema.ResponseMeta {
+	meta := &schema.ResponseMeta{FinishReason: "stop"}
+	if hasTools {
+		meta.FinishReason = "tool_calls"
+	}
+	if usage != nil {
+		total := usage.TotalTokens
+		if total == 0 {
+			total = usage.InputTokens + usage.OutputTokens
+		}
+		meta.Usage = &schema.TokenUsage{
+			PromptTokens:     usage.InputTokens,
+			CompletionTokens: usage.OutputTokens,
+			TotalTokens:      total,
+		}
+	}
+	return meta
+}
 
+func streamResponsesSSE(body io.Reader, writer *schema.StreamWriter[*schema.Message]) {
 	toolIndexByOutput := map[int]int{}
 	nextToolIndex := 0
-	var eventName string
-	var dataLines []string
-
-	flush := func() bool {
-		if len(dataLines) == 0 {
-			eventName = ""
+	flush := func(event sse.Event) bool {
+		raw := bytes.TrimSpace(event.Data)
+		if len(raw) == 0 {
 			return true
 		}
-		raw := strings.TrimSpace(strings.Join(dataLines, "\n"))
-		dataLines = dataLines[:0]
-		ev := eventName
-		eventName = ""
-		if raw == "" || raw == "[DONE]" {
-			return true
+		if bytes.Equal(raw, []byte("[DONE]")) {
+			return false
 		}
 		var frame struct {
 			Type        string              `json:"type"`
@@ -356,13 +392,13 @@ func streamResponsesSSE(body io.Reader, writer *schema.StreamWriter[*schema.Mess
 			Error       *responsesErrorBody `json:"error"`
 			Message     string              `json:"message"`
 		}
-		if err := json.Unmarshal([]byte(raw), &frame); err != nil {
+		if err := json.Unmarshal(raw, &frame); err != nil {
 			writer.Send(nil, fmt.Errorf("openai-responses: invalid sse json: %w", err))
 			return false
 		}
 		kind := frame.Type
 		if kind == "" {
-			kind = ev
+			kind = event.Name
 		}
 		switch kind {
 		case "response.output_text.delta":
@@ -411,24 +447,17 @@ func streamResponsesSSE(body io.Reader, writer *schema.StreamWriter[*schema.Mess
 				}, nil)
 			}
 		case "response.completed":
-			meta := &schema.ResponseMeta{FinishReason: "stop"}
-			if nextToolIndex > 0 {
-				meta.FinishReason = "tool_calls"
-			}
-			if frame.Response != nil && frame.Response.Usage != nil {
-				u := frame.Response.Usage
-				total := u.TotalTokens
-				if total == 0 {
-					total = u.InputTokens + u.OutputTokens
+			var usage *responsesUsage
+			if frame.Response != nil {
+				if err := frame.Response.failure(); err != nil {
+					writer.Send(nil, err)
+					return false
 				}
-				meta.Usage = &schema.TokenUsage{
-					PromptTokens:     u.InputTokens,
-					CompletionTokens: u.OutputTokens,
-					TotalTokens:      total,
-				}
+				usage = frame.Response.Usage
 			}
-			return !writer.Send(&schema.Message{Role: schema.Assistant, ResponseMeta: meta}, nil)
-		case "response.failed", "error":
+			writer.Send(&schema.Message{Role: schema.Assistant, ResponseMeta: responseMeta(usage, nextToolIndex > 0)}, nil)
+			return false
+		case "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
 			msg := frame.Message
 			if frame.Error != nil && frame.Error.Message != "" {
 				msg = frame.Error.Message
@@ -444,29 +473,16 @@ func streamResponsesSSE(body io.Reader, writer *schema.StreamWriter[*schema.Mess
 		return true
 	}
 
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if !flush() {
-				return
-			}
-			continue
+	for event, err := range sse.Events(body, 4<<20) {
+		if err != nil {
+			writer.Send(nil, err)
+			return
 		}
-		if strings.HasPrefix(line, ":") {
-			continue
-		}
-		if strings.HasPrefix(line, "event:") {
-			eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
-		}
-		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		if !flush(event) {
+			return
 		}
 	}
-	flush()
-	if err := scanner.Err(); err != nil {
-		writer.Send(nil, err)
-	}
+	writer.Send(nil, fmt.Errorf("openai-responses: stream ended before terminal event: %w", io.ErrUnexpectedEOF))
 }
 
 func parseResponsesHTTPError(statusCode int, status string, body []byte) error {

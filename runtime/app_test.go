@@ -679,8 +679,8 @@ func TestDisplayHostAddr(t *testing.T) {
 		"queue":           "queue",
 	}
 	for input, expected := range cases {
-		if actual := displayHostAddr(input); actual != expected {
-			t.Fatalf("displayHostAddr(%q) = %q, want %q", input, actual, expected)
+		if actual := host.DisplayAddr(input); actual != expected {
+			t.Fatalf("host.DisplayAddr(%q) = %q, want %q", input, actual, expected)
 		}
 	}
 }

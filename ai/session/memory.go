@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/schema"
+	"github.com/duxweb/runa/core"
 )
 
 // MemoryStore is an in-process Store for tests and single-process development.
@@ -114,13 +115,14 @@ func (store *MemoryStore) History(ctx context.Context, ownerID, id string) ([]Me
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := store.Get(ctx, ownerID, id); err != nil {
-		return nil, err
-	}
 	store.mu.RLock()
+	if current, ok := store.sessions[id]; !ok || current.OwnerID != ownerID {
+		store.mu.RUnlock()
+		return nil, ErrNotFound
+	}
+	// Append maintains sequence order under the same lock.
 	items := append([]Message(nil), store.messages[id]...)
 	store.mu.RUnlock()
-	sort.Slice(items, func(i, j int) bool { return items[i].Sequence < items[j].Sequence })
 	for index := range items {
 		items[index].Value = cloneMessage(items[index].Value)
 	}
@@ -158,14 +160,14 @@ func cloneMessage(msg *schema.Message) *schema.Message {
 				idx := *tc.Index
 				tcCopy.Index = &idx
 			}
-			tcCopy.Extra = cloneMap(tc.Extra)
+			tcCopy.Extra = core.CloneStringMap(tc.Extra)
 			cp.ToolCalls[i] = tcCopy
 		}
 	}
 	if msg.ResponseMeta != nil {
 		cp.ResponseMeta = cloneResponseMeta(msg.ResponseMeta)
 	}
-	cp.Extra = cloneMap(msg.Extra)
+	cp.Extra = core.CloneStringMap(msg.Extra)
 	return &cp
 }
 
@@ -173,22 +175,22 @@ func cloneChatMessagePart(part schema.ChatMessagePart) schema.ChatMessagePart {
 	cp := part
 	if part.ImageURL != nil {
 		v := *part.ImageURL
-		v.Extra = cloneMap(part.ImageURL.Extra)
+		v.Extra = core.CloneStringMap(part.ImageURL.Extra)
 		cp.ImageURL = &v
 	}
 	if part.AudioURL != nil {
 		v := *part.AudioURL
-		v.Extra = cloneMap(part.AudioURL.Extra)
+		v.Extra = core.CloneStringMap(part.AudioURL.Extra)
 		cp.AudioURL = &v
 	}
 	if part.VideoURL != nil {
 		v := *part.VideoURL
-		v.Extra = cloneMap(part.VideoURL.Extra)
+		v.Extra = core.CloneStringMap(part.VideoURL.Extra)
 		cp.VideoURL = &v
 	}
 	if part.FileURL != nil {
 		v := *part.FileURL
-		v.Extra = cloneMap(part.FileURL.Extra)
+		v.Extra = core.CloneStringMap(part.FileURL.Extra)
 		cp.FileURL = &v
 	}
 	return cp
@@ -208,7 +210,7 @@ func cloneMessagePartCommon(common schema.MessagePartCommon) schema.MessagePartC
 		v := *common.FileID
 		cp.FileID = &v
 	}
-	cp.Extra = cloneMap(common.Extra)
+	cp.Extra = core.CloneStringMap(common.Extra)
 	return cp
 }
 
@@ -243,13 +245,13 @@ func cloneMessageInputPart(part schema.MessageInputPart) schema.MessageInputPart
 					continue
 				}
 				tCopy := *tool
-				tCopy.Extra = cloneMap(tool.Extra)
+				tCopy.Extra = core.CloneStringMap(tool.Extra)
 				res.Tools[i] = &tCopy
 			}
 		}
 		cp.ToolSearchResult = res
 	}
-	cp.Extra = cloneMap(part.Extra)
+	cp.Extra = core.CloneStringMap(part.Extra)
 	return cp
 }
 
@@ -278,7 +280,7 @@ func cloneMessageOutputPart(part schema.MessageOutputPart) schema.MessageOutputP
 		v := *part.StreamingMeta
 		cp.StreamingMeta = &v
 	}
-	cp.Extra = cloneMap(part.Extra)
+	cp.Extra = core.CloneStringMap(part.Extra)
 	return cp
 }
 
@@ -316,74 +318,6 @@ func cloneResponseMeta(meta *schema.ResponseMeta) *schema.ResponseMeta {
 		cp.LogProbs = lp
 	}
 	return &cp
-}
-
-func cloneMap(src map[string]any) map[string]any {
-	if src == nil {
-		return nil
-	}
-	dst := make(map[string]any, len(src))
-	for k, v := range src {
-		dst[k] = cloneAny(v)
-	}
-	return dst
-}
-
-func cloneAny(v any) any {
-	switch typed := v.(type) {
-	case map[string]any:
-		return cloneMap(typed)
-	case map[string]string:
-		if typed == nil {
-			return nil
-		}
-		dst := make(map[string]string, len(typed))
-		for k, val := range typed {
-			dst[k] = val
-		}
-		return dst
-	case []any:
-		if typed == nil {
-			return nil
-		}
-		dst := make([]any, len(typed))
-		for i, item := range typed {
-			dst[i] = cloneAny(item)
-		}
-		return dst
-	case []string:
-		if typed == nil {
-			return nil
-		}
-		return append([]string(nil), typed...)
-	case []byte:
-		if typed == nil {
-			return nil
-		}
-		return append([]byte(nil), typed...)
-	case []int:
-		if typed == nil {
-			return nil
-		}
-		return append([]int(nil), typed...)
-	case []int64:
-		if typed == nil {
-			return nil
-		}
-		return append([]int64(nil), typed...)
-	case []float64:
-		if typed == nil {
-			return nil
-		}
-		return append([]float64(nil), typed...)
-	case []bool:
-		if typed == nil {
-			return nil
-		}
-		return append([]bool(nil), typed...)
-	default:
-		return v
-	}
 }
 
 // MemoryCheckpoints stores serialized checkpoints in process memory.

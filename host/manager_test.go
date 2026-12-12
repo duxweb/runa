@@ -147,3 +147,54 @@ func TestManagerRegisterInvalidUnit(t *testing.T) {
 		t.Fatal("expected empty name error")
 	}
 }
+
+func TestManagerStopsActualStartedRegistration(t *testing.T) {
+	manager := NewManager()
+	var calls []string
+	first := &unitRecorder{name: "unit", calls: &calls, status: Created}
+	next := &unitRecorder{name: "unit", calls: &calls, status: Created}
+	if err := manager.Register(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Start(t.Context(), "unit", "unit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Register(next); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if first.status != Stopped || next.status != Created || len(calls) != 3 {
+		t.Fatalf("first=%s next=%s calls=%v", first.status, next.status, calls)
+	}
+}
+
+type blockedUnit struct {
+	*unitRecorder
+	entered, release chan struct{}
+}
+
+func (u *blockedUnit) Start(ctx context.Context) error {
+	close(u.entered)
+	<-u.release
+	return u.unitRecorder.Start(ctx)
+}
+func TestManagerStopsLateStart(t *testing.T) {
+	var calls []string
+	manager := NewManager()
+	item := &blockedUnit{unitRecorder: &unitRecorder{name: "work", calls: &calls}, entered: make(chan struct{}), release: make(chan struct{})}
+	if err := manager.Register(item); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- manager.Start(t.Context()) }()
+	<-item.entered
+	if err := manager.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	close(item.release)
+	if err := <-result; !errors.Is(err, context.Canceled) || item.status != Stopped {
+		t.Fatalf("stale start: status=%s, err=%v", item.status, err)
+	}
+}
