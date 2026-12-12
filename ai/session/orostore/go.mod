@@ -4,8 +4,8 @@ go 1.27.3
 
 require (
 	github.com/cloudwego/eino v0.9.23
-	github.com/duxweb/oro v0.1.7-0.20261212042422-bb9b09466a1e
-	github.com/duxweb/runa/ai/session v0.1.7-0.20261212042516-3a194d908a07
+	github.com/duxweb/oro v0.1.7
+	github.com/duxweb/runa/ai/session v0.1.7
 	modernc.org/sqlite v1.53.0
 )
 
@@ -17,7 +17,7 @@ require (
 	github.com/bytedance/sonic/loader v0.5.3 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/duxweb/runa/core v0.1.7-0.20261212042506-1692e2c33fa3 // indirect
+	github.com/duxweb/runa/core v0.1.7 // indirect
 	github.com/eino-contrib/jsonschema v1.0.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/goph/emperror v0.17.2 // indirect
