@@ -1,6 +1,7 @@
 package amqp
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/duxweb/runa/config"
@@ -37,7 +38,7 @@ func (provider *provider) Register(ctx runaprovider.Context) error {
 	conn := opts.conn
 	ownsConn := false
 	if conn == nil {
-		conn, err = amqp091.Dial(opts.url)
+		conn, err = opts.dial()
 		if err != nil {
 			return err
 		}
@@ -46,6 +47,43 @@ func (provider *provider) Register(ctx runaprovider.Context) error {
 	driver := newDriver(conn, opts, ownsConn)
 	registry.RegisterDriver(opts.driverName, driver)
 	return nil
+}
+
+func (opts options) dial() (*amqp091.Connection, error) {
+	if opts.failover == nil {
+		return amqp091.Dial(opts.url)
+	}
+	endpoints := append([]string{opts.url}, opts.failover.urls...)
+	timeout := min(3*time.Second, opts.confirmTimeout/time.Duration(len(endpoints)))
+	if timeout <= 0 {
+		return nil, fmt.Errorf("amqp: insufficient failover timeout")
+	}
+	budgets := make([]time.Duration, len(endpoints))
+	var first amqp091.URI
+	for i, endpoint := range endpoints {
+		uri, err := amqp091.ParseURI(endpoint)
+		if err != nil || endpoint == "" {
+			return nil, fmt.Errorf("amqp: invalid endpoint %d", i+1)
+		}
+		if i == 0 {
+			first = uri
+		} else if uri.Vhost != first.Vhost || uri.Scheme != first.Scheme {
+			return nil, fmt.Errorf("amqp: endpoint %d must use the primary scheme and virtual host", i+1)
+		}
+		budgets[i] = timeout
+		if uri.ConnectionTimeout > 0 && uri.ConnectionTimeout < int(timeout/time.Millisecond) {
+			budgets[i] = time.Duration(uri.ConnectionTimeout) * time.Millisecond
+		}
+	}
+	var lastErr error
+	for i, endpoint := range endpoints {
+		conn, err := amqp091.DialConfig(endpoint, amqp091.Config{Dial: amqp091.DefaultDial(budgets[i])})
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, fmt.Errorf("amqp: failed to connect to %d endpoints: %w", len(endpoints), lastErr)
 }
 
 func (provider *provider) resolve(ctx runaprovider.Context) options {
@@ -67,6 +105,8 @@ func (provider *provider) resolve(ctx runaprovider.Context) options {
 }
 
 type amqpConfig struct {
+	Quorum         *bool          `toml:"quorum"`
+	Failover       []string       `toml:"failover"`
 	URL            *string        `toml:"url"`
 	Exchange       *string        `toml:"exchange"`
 	Prefix         *string        `toml:"prefix"`
@@ -114,6 +154,12 @@ func readAMQPConfig(store *config.Store, path string) amqpConfig {
 }
 
 func applyAMQPConfig(opts *options, item amqpConfig) {
+	if item.Quorum != nil {
+		opts.quorum = *item.Quorum
+	}
+	if item.Failover != nil {
+		Failover(item.Failover...)(opts)
+	}
 	if item.URL != nil {
 		opts.url = *item.URL
 	}

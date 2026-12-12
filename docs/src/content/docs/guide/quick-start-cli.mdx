@@ -23,7 +23,6 @@ package main
 
 import (
     "context"
-    "os"
 
     "github.com/duxweb/runa"
     "github.com/duxweb/runa/command"
@@ -47,7 +46,7 @@ func main() {
     app := runa.New()
     app.Command(HelloCommand{})
 
-    if err := app.Execute(context.Background(), os.Args[1:]); err != nil {
+    if err := app.Run(context.Background()); err != nil {
         panic(err)
     }
 }
@@ -84,7 +83,7 @@ hello Dux
 - `Summary()` appears in help output.
 - `Flags(...)` defines command flags.
 - `Run(...)` contains the actual command logic.
-- `app.Execute(..., os.Args[1:])` passes terminal arguments to Runa's command system.
+- `app.Run(ctx)` passes terminal arguments to Runa's command system.
 
 ## Register commands inside a business module
 
@@ -108,7 +107,7 @@ Register the module:
 app := runa.New()
 app.Module(AppModule{})
 
-if err := app.Execute(context.Background(), os.Args[1:]); err != nil {
+if err := app.Run(context.Background()); err != nil {
     panic(err)
 }
 ```
@@ -125,13 +124,9 @@ import (
 
 ## What happens when no command is passed
 
-`app.Run(ctx)` and `app.Execute(ctx, nil)` run the default `serve` command. If no Host is installed, this is usually only useful for startup checks. Pure CLI applications should normally use:
+Without command-line arguments, `app.Run(ctx)` executes the built-in `serve` command. It returns an error if no Host is registered. For a CLI-only application, specify the command name or pass `--help`.
 
-```go
-app.Execute(context.Background(), os.Args[1:])
-```
-
-Then the application runs the command the user actually typed.
+The process entry point `Run` handles Interrupt and `SIGTERM` for graceful shutdown of the built-in `serve` command. Tests and embedded applications can use `app.Execute(ctx, args)` to manage signals themselves.
 
 ## Add background processes only when needed
 
@@ -140,7 +135,7 @@ Queue workers, schedules, and WebSocket hubs are long-running background process
 When learning, start with the command flow:
 
 ```text
-main.go -> app.Command(...) -> app.Execute(...)
+main.go -> app.Command(...) -> app.Run(...)
 ```
 
 Read [Queue](../capabilities/queue/) and [Task](../capabilities/task/) when you need queue workers later.

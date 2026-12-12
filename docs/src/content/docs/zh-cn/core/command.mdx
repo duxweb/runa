@@ -71,10 +71,10 @@ if err := app.Execute(context.Background(), []string{"hello"}); err != nil {
 }
 ```
 
-真实 CLI 入口一般把终端参数传进去：
+进程入口可以直接使用 `Run` 读取终端参数。
 
 ```go
-if err := app.Execute(context.Background(), os.Args[1:]); err != nil {
+if err := app.Run(context.Background()); err != nil {
     panic(err)
 }
 ```
@@ -125,9 +125,9 @@ report:daily
 
 ### app.Run 和 app.Execute 有什么区别
 
-`app.Run(ctx)` 会读取 `os.Args[1:]`，适合作为真实应用入口。
+`app.Run(ctx)` 读取 `os.Args[1:]`。仅执行内置 `serve` 时，Runa 才监听中断信号与 `SIGTERM`，收到信号后按顺序关闭服务。其他命令自行处理信号。
 
-`app.Execute(ctx, args)` 由你手动传参数，适合测试、示例或特殊入口。
+`app.Execute(ctx, args)` 使用指定参数，空参数默认执行 `serve`。进程信号始终由调用方处理，适合测试和嵌入式应用。
 
 ### 命令需要 HTTP 吗
 

@@ -109,7 +109,11 @@ func (x *Registry) Shutdown(ctx context.Context) error
 
 ## Host
 
-HTTP 服务、队列 worker、WebSocket hub 都可以作为 Host 挂到应用。应用 `Run` 默认执行 `serve`，`serve` 会启动所有已注册 Host，`Shutdown` 时再反向停止。
+HTTP 服务、队列 worker 和 WebSocket hub 都可以注册为 Host。进程入口 `app.Run(ctx)` 在没有命令参数时默认执行内置 `serve`，也可以显式传入 `serve`。
+
+内置 `serve` 在启动 Host 前开始监听中断信号和 `SIGTERM`。收到信号后，服务循环退出并取消信号订阅。应用按启动顺序的逆序排空并停止 Host，再关闭模块、服务、Provider 和 DI 资源。HTTP 请求可在服务的关闭超时内完成。关闭成功时 `Run` 返回 `nil`，关闭错误会返回给调用方。
+
+嵌入应用和测试可使用 `app.Execute(ctx, nil)` 或 `app.Execute(ctx, []string{"serve"})` 并自行管理信号。取消调用方的上下文仍会结束服务循环。仅显式调用 `RequestRestart` 才会在成功关闭后执行已注册的重启回调。
 
 普通 HTTP 应用里，你通常不需要手动注册 Host，`route.Provider(...)` 会处理 HTTP Host。
 

@@ -23,7 +23,6 @@ package main
 
 import (
     "context"
-    "os"
 
     "github.com/duxweb/runa"
     "github.com/duxweb/runa/command"
@@ -47,7 +46,7 @@ func main() {
     app := runa.New()
     app.Command(HelloCommand{})
 
-    if err := app.Execute(context.Background(), os.Args[1:]); err != nil {
+    if err := app.Run(context.Background()); err != nil {
         panic(err)
     }
 }
@@ -84,7 +83,7 @@ hello Dux
 - `Summary()` 是命令说明，会显示在帮助信息里
 - `Flags(...)` 定义命令参数
 - `Run(...)` 是命令真正执行的逻辑
-- `app.Execute(..., os.Args[1:])` 把终端参数交给 Runa 命令系统
+- `app.Run(ctx)` 把终端参数交给 Runa 命令系统
 
 ## 业务模块里注册命令
 
@@ -108,7 +107,7 @@ func (AppModule) Register(ctx context.Context, app provider.Context) error {
 app := runa.New()
 app.Module(AppModule{})
 
-if err := app.Execute(context.Background(), os.Args[1:]); err != nil {
+if err := app.Run(context.Background()); err != nil {
     panic(err)
 }
 ```
@@ -125,15 +124,9 @@ import (
 
 ## 不传命令会发生什么
 
-`app.Run(ctx)` 和 `app.Execute(ctx, nil)` 默认执行 `serve` 命令。没有安装任何 Host 时，通常用于内核启动检查或只运行命令的应用不需要这样做。
+没有命令行参数时，`app.Run(ctx)` 会执行内置 `serve`。没有注册 Host 时会返回错误。纯 CLI 程序可以显式传入命令名或 `--help`。
 
-写真实 CLI 时，建议使用：
-
-```go
-app.Execute(context.Background(), os.Args[1:])
-```
-
-这样用户输入什么命令，应用就执行什么命令。
+进程入口使用 `Run` 时，内置 `serve` 会监听中断信号和 `SIGTERM` 并优雅关闭。测试和嵌入应用可使用 `app.Execute(ctx, args)` 自行管理信号。
 
 ## 需要后台进程时再接入能力
 
@@ -142,7 +135,7 @@ app.Execute(context.Background(), os.Args[1:])
 初学时先掌握命令：
 
 ```text
-main.go -> app.Command(...) -> app.Execute(...)
+main.go -> app.Command(...) -> app.Run(...)
 ```
 
 后面需要队列 worker 时，再看 [队列](../capabilities/queue/) 和 [任务](../capabilities/task/)。

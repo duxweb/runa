@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"sort"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	runacommand "github.com/duxweb/runa/command"
 	"github.com/duxweb/runa/config"
@@ -185,9 +187,12 @@ func (app *App) HostStatus(name string) host.Status {
 	return manager.Status(name)
 }
 
-// Run executes the CLI-first application entry.
+type processEntryKey struct{}
+
+// Run dispatches os.Args[1:]. Only the built-in serve command handles
+// Interrupt and SIGTERM. Use Execute when the caller owns process signals.
 func (app *App) Run(ctx context.Context) error {
-	return app.Execute(ctx, os.Args[1:])
+	return app.execute(ctx, os.Args[1:], true)
 }
 
 // OnRestart registers a handler invoked after graceful shutdown when RequestRestart is called during serve.
@@ -207,8 +212,13 @@ func (app *App) RequestRestart() {
 	}
 }
 
-// Execute runs an application command. Empty args default to serve.
+// Execute runs an application command without subscribing to process signals.
+// Empty args default to serve.
 func (app *App) Execute(ctx context.Context, args []string) error {
+	return app.execute(ctx, args, false)
+}
+
+func (app *App) execute(ctx context.Context, args []string, processEntry bool) error {
 	app.restartRequested.Store(false)
 	select {
 	case <-app.restartCh:
@@ -219,7 +229,8 @@ func (app *App) Execute(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if err := app.commands.Execute(ctx, app, args, runacommand.ExecuteConfig{
+	commandCtx := context.WithValue(ctx, processEntryKey{}, processEntry)
+	if err := app.commands.Execute(commandCtx, app, args, runacommand.ExecuteConfig{
 		Name:        "runa",
 		Usage:       "Runa application",
 		DefaultArgs: []string{"serve"},
@@ -524,12 +535,21 @@ func (serveCommand) Run(ctx context.Context, command *runacommand.Context) error
 	app.mu.Lock()
 	hosts := app.hosts
 	app.mu.Unlock()
+	// Keep signal delivery separate from the host context. Some units stop
+	// on cancellation, which would race the manager's ordered shutdown.
+	var signals chan os.Signal
+	if ctx.Value(processEntryKey{}) == true {
+		signals = make(chan os.Signal, 1)
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(signals)
+	}
 	if err := hosts.Start(ctx); err != nil {
 		return err
 	}
 	printServeHosts(app.writer, hosts.Info())
 	select {
 	case <-ctx.Done():
+	case <-signals:
 	case <-app.restartCh:
 	}
 	return nil

@@ -1,8 +1,10 @@
 package redis
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
+	"net"
 	"os"
 	"sync"
 	"testing"
@@ -73,5 +75,61 @@ func TestLiveRedisQueue(t *testing.T) {
 	}
 	if next, err := a.Push(ctx, "q", &queue.JobMessage{Name: "work", Unique: "shared"}); err != nil || next == id {
 		t.Fatalf("unique key retained: %q, %v", next, err)
+	}
+}
+
+func TestLiveRedisQueueReconnect(t *testing.T) {
+	socket := os.Getenv("RUNA_REDIS_TEST_SOCKET")
+	if socket == "" {
+		t.Skip("run scripts/verify-reliability.sh with redis-server installed")
+	}
+	// Drop only our client-side socket. Never disconnect a server-side client
+	// by name or address, which could also match another worker.
+	sockets := make(chan net.Conn, 1)
+	c := goredis.NewClient(&goredis.Options{
+		Network: "unix", Addr: socket, PoolSize: 1, MaxActiveConns: 1,
+		Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+			if err == nil {
+				select {
+				case sockets <- conn:
+				default:
+				}
+			}
+			return conn, err
+		},
+	})
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	d := Driver(c, Prefix("test:"+rand.Text()+":"))
+	id, err := d.Push(ctx, "q", &queue.JobMessage{Name: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := d.Reserve(ctx, "q", 1, time.Minute)
+	if err != nil || len(claim) != 1 || claim[0].ID != id {
+		t.Fatalf("reserve: %v %v", claim, err)
+	}
+	if err := (<-sockets).Close(); err != nil {
+		t.Fatal(err)
+	}
+	current := claim[0].ReservationContext(ctx)
+	if err := d.Renew(current, "q", id, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sockets:
+	default:
+		t.Fatal("connection was not replaced")
+	}
+	if err := d.Ack(current, "q", id); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(d.Ack(current, "q", id), queue.ErrStaleReservation) {
+		t.Fatal("acknowledged reservation twice")
+	}
+	if jobs, err := d.Reserve(ctx, "q", 1, time.Minute); err != nil || len(jobs) != 0 {
+		t.Fatalf("unexpected redelivery: %v %v", jobs, err)
 	}
 }

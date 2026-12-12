@@ -1,6 +1,7 @@
 package amqp
 
 import (
+	"slices"
 	"time"
 
 	amqp091 "github.com/rabbitmq/amqp091-go"
@@ -19,6 +20,13 @@ type options struct {
 	useName        string
 	conn           *amqp091.Connection
 	url            string
+	quorum         bool
+	failover       *failoverEndpoints
+}
+
+// Keep options comparable. The endpoint list is immutable after construction.
+type failoverEndpoints struct {
+	urls []string
 }
 
 // Conn uses an existing AMQP connection. The driver will not close injected connections.
@@ -26,6 +34,27 @@ func Conn(conn *amqp091.Connection) Option { return func(options *options) { opt
 
 // URL sets the AMQP URL used when the driver creates its own connection.
 func URL(value string) Option { return func(options *options) { options.url = value } }
+
+// Failover adds alternate URLs for provider-owned connections. All endpoints
+// must serve the same virtual host on the same cluster. An empty list clears
+// any alternates supplied by configuration or earlier options.
+func Failover(urls ...string) Option {
+	var endpoints *failoverEndpoints
+	if len(urls) > 0 {
+		endpoints = &failoverEndpoints{urls: slices.Clone(urls)}
+	}
+	return func(opts *options) { opts.failover = endpoints }
+}
+
+// Quorum declares durable RabbitMQ quorum queues on both publish and consume.
+func Quorum() Option { return func(opts *options) { opts.quorum = true } }
+
+func (opts options) queueArgs() amqp091.Table {
+	if opts.quorum {
+		return amqp091.Table{"x-queue-type": "quorum"}
+	}
+	return nil
+}
 
 // Exchange sets AMQP exchange name.
 func Exchange(value string) Option {

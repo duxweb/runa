@@ -19,9 +19,6 @@ type publisher struct {
 }
 
 func (driver *driver) Push(ctx context.Context, queueName string, job *queue.JobMessage) (string, error) {
-	if driver.conn == nil {
-		return "", errors.New("amqp connection is nil")
-	}
 	ctx, cancel := context.WithTimeout(core.NormalizeContext(ctx), driver.options.confirmTimeout)
 	defer cancel()
 	item, err := job.ForPush(queueName, "amqp", core.Now())
@@ -76,7 +73,11 @@ func (driver *driver) publish(ctx context.Context, name string, msg amqp091.Publ
 	}
 	pub := driver.publisher
 	if pub == nil || pub.channel.IsClosed() {
-		ch, err := driver.conn.Channel()
+		conn, err := driver.connection()
+		if err != nil {
+			return err
+		}
+		ch, err := conn.Channel()
 		if err != nil {
 			return err
 		}
@@ -86,7 +87,7 @@ func (driver *driver) publish(ctx context.Context, name string, msg amqp091.Publ
 			return err
 		}
 	}
-	if _, err := pub.channel.QueueDeclare(name, true, false, false, false, nil); err != nil {
+	if _, err := pub.channel.QueueDeclare(name, true, false, false, false, driver.options.queueArgs()); err != nil {
 		return err
 	}
 	confirmation, err := pub.channel.PublishWithDeferredConfirmWithContext(ctx, driver.options.exchange, name, true, false, msg)

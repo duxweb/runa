@@ -4,6 +4,15 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ## [Unreleased]
 
+## v0.1.11 - 2026-12-12
+
+- Drain hosts and release application resources on Interrupt or SIGTERM when `Run` dispatches the built-in `serve` command. Callers retain signal control with `Execute` and other commands.
+- Support durable RabbitMQ quorum queues and alternate endpoints for provider-owned connections. Consumer claims expire with their channel. Use idempotent handlers for redelivery.
+- Treat a truncated OpenAI chat stream as an error when neither a finish reason nor a done marker was received. Preserve incremental delivery and cancellation.
+- Pin the Ark SDK dependency with upstream distribution notices. Exercise queue recovery against a RabbitMQ cluster and a disposable Redis server.
+
+Updated modules include `ai/model/ark v0.1.7`, `ai/model/openai v0.1.8`, `queue/amqp v0.1.8` and `queue/redis v0.1.8`. Existing classic queues remain the default. Migrate to quorum using new queue names.
+
 ## v0.1.10 - 2026-12-12
 
 - Add bounded batch execution, a host-managed executor, renewable concurrency gates and bounded SSE parsing.

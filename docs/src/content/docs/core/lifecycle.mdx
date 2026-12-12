@@ -99,7 +99,11 @@ it will be called when the DI container closes.
 
 ## Host
 
-HTTP services, queue workers, and WebSocket hubs can all be mounted as Host units. `Run` defaults to the `serve` command, `serve` starts every registered Host unit, and `Shutdown` stops them in reverse order.
+HTTP servers, queue workers and WebSocket hubs can all run as Host units. At the process entry point, `app.Run(ctx)` selects the built-in `serve` command when invoked without arguments or with an explicit `serve`.
+
+The built-in command subscribes to Interrupt and `SIGTERM` before starting the hosts. A signal ends the serve loop and releases the subscription. The application drains and stops hosts in reverse start order before shutting down modules, services, providers and DI resources. In-flight HTTP requests can finish within the server's shutdown timeout. Successful cleanup returns `nil` from `Run`. Shutdown errors propagate to the caller.
+
+Embedded applications and tests can use `app.Execute(ctx, nil)` or `app.Execute(ctx, []string{"serve"})` to retain control of process signals. Canceling the caller's context still ends the serve loop. The restart callback runs after successful shutdown only when `RequestRestart` was called.
 
 For normal HTTP apps, you usually do not register a Host manually. `route.Provider(...)` handles the HTTP Host.
 

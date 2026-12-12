@@ -23,7 +23,7 @@ func (Driver) NewChatModel(ctx context.Context, config ai.ModelConfig) (einomode
 		APIKey:              config.APIKey,
 		BaseURL:             config.BaseURL,
 		Model:               config.Model,
-		Timeout:             config.Timeout,
+		HTTPClient:          &http.Client{Timeout: config.Timeout, Transport: chatStreamTransport{base: http.DefaultTransport}},
 		MaxCompletionTokens: config.MaxTokens,
 		Temperature:         config.Temperature,
 	})

@@ -1,7 +1,12 @@
 package amqp
 
 import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/duxweb/runa/queue"
 	amqp091 "github.com/rabbitmq/amqp091-go"
@@ -68,5 +73,71 @@ func TestReleaseRequeuesOnPublishFailure(t *testing.T) {
 	d.reserved["owner"] = reserved{queue: "q", message: msg, delivery: amqp091.Delivery{Acknowledger: rec}}
 	if err := d.Release(msg.ReservationContext(t.Context()), "q", "j", 0, "retry"); err == nil || rec.acked || !rec.requeued {
 		t.Fatalf("delivery=%+v err=%v", rec, err)
+	}
+}
+
+func TestQuorumAndFailoverOptions(t *testing.T) {
+	opts := defaultOptions()
+	if opts.queueArgs() != nil || opts.failover != nil {
+		t.Fatal("queue defaults changed")
+	}
+	enabled := true
+	config := amqpConfig{Quorum: &enabled, Failover: []string{"amqps://node2/jobs"}}
+	applyAMQPConfig(&opts, config)
+	config.Failover[0] = "changed"
+	if opts.queueArgs()["x-queue-type"] != "quorum" {
+		t.Fatal("quorum configuration ignored")
+	}
+	if opts.failover == nil || !slices.Equal(opts.failover.urls, []string{"amqps://node2/jobs"}) {
+		t.Fatal("endpoint configuration was ignored or aliased caller memory")
+	}
+	endpoints := []string{"amqps://node3/jobs"}
+	applyOptions(&opts, Quorum(), Failover(endpoints...))
+	endpoints[0] = "changed"
+	if opts.failover == nil || !slices.Equal(opts.failover.urls, []string{"amqps://node3/jobs"}) {
+		t.Fatal("endpoint option aliased caller memory")
+	}
+	applyOptions(&opts, Failover())
+	want := defaultOptions()
+	applyOptions(&want, Quorum())
+	if opts != want {
+		t.Fatal("empty failover option did not restore primary-only dialing")
+	}
+}
+
+func TestFailoverRejectsInvalidTargetsBeforeDialing(t *testing.T) {
+	for _, endpoint := range []string{"amqps://node2/other", "amqp://node2/jobs", "", "invalid://user:private@node2/jobs"} {
+		opts := defaultOptions()
+		applyOptions(&opts, URL("amqps://node1/jobs"), Failover(endpoint))
+		if _, err := opts.dial(); err == nil || !strings.Contains(err.Error(), "endpoint 2") || strings.Contains(err.Error(), "private") {
+			t.Fatalf("unexpected endpoint validation result: %v", err)
+		}
+	}
+}
+
+func TestInjectedConnectionNeverRedials(t *testing.T) {
+	b, d := openBroker(t)
+	closed := d.conn.NotifyClose(make(chan *amqp091.Error, 1))
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("peer disconnect not detected")
+	}
+	d.options.url = "invalid://"
+	if _, err := d.connection(); !errors.Is(err, amqp091.ErrClosed) {
+		t.Fatalf("unexpected reconnect result: %v", err)
+	}
+}
+
+func TestCanceledReserveDoesNotConnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	d := Driver(nil)
+	items, err := d.Reserve(ctx, "jobs", 1, time.Second)
+	if !errors.Is(err, context.Canceled) || len(items) != 0 {
+		t.Fatalf("reserve returned %d items and %v", len(items), err)
 	}
 }

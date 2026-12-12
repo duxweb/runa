@@ -189,9 +189,35 @@ The driver publishes persistent messages to durable queues with mandatory routin
 
 The worker acknowledges the original delivery only after the retry is confirmed. On an unroutable return, negative acknowledgment, timeout or disconnect, it requests requeue of the original. A lost acknowledgment can produce duplicate deliveries. Make side effects idempotent using a stable business identifier. Configure a broker dead-letter policy to retain exhausted jobs. A terminal rejection without such a policy discards the message. Provision a replacement driver when an injected connection closes permanently.
 
+### RabbitMQ quorum queues and connection recovery
+
+Use three or more nodes in one cluster. Supply the URLs from a secret store, using the same scheme and virtual host on every endpoint.
+
+```go
+queueamqp.Provider(
+    queueamqp.URL(primaryURL),
+    queueamqp.Failover(secondURL, thirdURL),
+    queueamqp.Quorum(),
+)
+```
+
+The corresponding `[queue.amqp]` settings are `url`, `failover` (a list of alternate URLs) and `quorum = true`. The quorum option sets `x-queue-type` on both publisher and consumer declarations. Omitting it leaves the type to the broker default. A type mismatch closes the channel with a precondition failure. To migrate a classic queue, use a new name or prefix, switch producers, and drain the old queue before retiring it. Confirm that all intended replicas are online before testing failover.
+
+The provider tries the primary URL first and then each alternate. After the client detects a closed connection, the next operation establishes a fresh connection and channels. With alternate URLs configured, each TCP dial and handshake uses the smaller of three seconds and the confirmation timeout divided by the endpoint count. A shorter URL connection timeout takes precedence. A failed publish is never replayed automatically. A timeout or a lost confirmation leaves the outcome uncertain. Reconcile against a stable business identifier before retrying. Applications using `Conn` or `Driver(conn)` retain responsibility for replacing their connections.
+
+A leader election may complete while the disconnected consumer's message remains unacknowledged. Check both ready and unacknowledged totals and monitor replica membership before declaring a message lost. Keep the original node's data directory and identity intact during a restart. Pause disruptive maintenance whenever a majority is unavailable. After recovery, verify all replicas, reconcile confirmed identifiers and inspect dead letters. Do not purge the queue to clear a stalled delivery.
+
 ### Local reliability checks
 
-From the Runa workspace, run `scripts/verify-reliability.sh` with Go and `redis-server` installed. The script starts a temporary, nonpersistent Redis process on a private Unix socket with TCP disabled and removes it on exit. Separate clients exercise shared limits, permit renewal, fencing, uniqueness, and reservation takeover. A scripted AMQP peer exercises the real Go client through a private pipe, including return-before-confirm, denial, timeout, cancellation, and disconnect. This check does not validate a deployed broker's durability or dead-letter policies. The same command runs AI stream cancellation and blocked I/O tests under Go's race detector.
+From the Runa workspace, run `scripts/verify-reliability.sh` with Go and `redis-server` installed. The script starts a temporary, nonpersistent Redis process on a private Unix socket with TCP disabled and removes it on exit. Separate clients exercise shared limits, permit renewal, fencing, uniqueness, reservation takeover and renewal after dropping a client socket. A scripted AMQP peer exercises the real Go client through a private pipe, including return-before-confirm, denial, timeout, cancellation, and disconnect. This check does not validate a deployed broker's durability or dead-letter policies. The same command runs AI stream cancellation and blocked I/O tests under Go's race detector.
+
+For a real three-node recovery drill on Linux or macOS, use a disposable environment with a standalone RabbitMQ distribution, Erlang, `rabbitmq-server`, `rabbitmqctl` and `epmd` on `PATH`. Run as a regular user from the Runa workspace. The drill was exercised with RabbitMQ 4.4.1 and Erlang 29.2.
+
+```bash
+GOMAXPROCS=2 go test -p 1 -race -tags=rabbitmqintegration -count=1 -timeout=5m -v -run '^TestQuorumFailover$' ./queue/amqp/...
+```
+
+The test creates a private Erlang cookie, temporary data directories, a dedicated port mapper and three brokers bound to loopback. It kills the elected leader while a delivery is outstanding, publishes through a surviving node, rejoins the original node and checks every confirmed ID and payload. It then kills and restarts the entire cluster from its existing data directories. The final check requires all three members online and zero ready or outstanding deliveries. This drill covers local process failures. It does not simulate host power loss, disk corruption, a network partition, or a production topology.
 
 ## Commands
 
